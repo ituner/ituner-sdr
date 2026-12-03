@@ -84,6 +84,33 @@ class PowerTests(unittest.TestCase):
         exec(code, env)
         self.runner.assert_not_called()
 
+    def test_hardware_chooser_requires_explicit_choice_and_runs_it_once(self):
+        for action in power.ACTIONS:
+            c = power.PowerController(helper=__file__, runner=self.runner)
+            c.select(None, hardware=True)
+            c.confirm()
+            self.assertFalse(c.busy)
+            boxes = power.boxes(ui, c)
+            self.assertEqual(set(boxes), {'back', 'reboot', 'poweroff'})
+            for name, box in boxes.items():
+                self.assertEqual(power.action_at(c, ui, (box[0]+box[2])/2,
+                                                (box[1]+box[3])/2), name)
+            with patch.object(power.threading, 'Thread', side_effect=self.run_now):
+                c.confirm(action)
+                c.confirm('poweroff' if action == 'reboot' else 'reboot')
+            self.runner.assert_called_with(['sudo', '-n', __file__, action],
+                                           capture_output=True, text=True, timeout=15)
+        self.assertEqual(self.runner.call_count, 2)
+
+    def test_hardware_choices_disabled_without_helper(self):
+        c = power.PowerController(helper='/missing/ituner-power', runner=self.runner)
+        c.select(None, hardware=True)
+        for name, box in power.boxes(ui, c).items():
+            self.assertEqual(power.action_at(c, ui, box[0]+2, box[1]+2),
+                             'back' if name == 'back' else None)
+        c.confirm('reboot')
+        self.runner.assert_not_called()
+
     def test_privileged_helper_rejects_extra_arguments_and_uses_orderly_systemd(self):
         helper = runpy.run_path(str(Path(__file__).parents[1]/'scripts/ituner-power'))['main']
         with patch('os.geteuid', return_value=0), patch.object(Path, 'read_text', return_value='Raspberry Pi Compute Module 5'), patch('subprocess.run') as run:

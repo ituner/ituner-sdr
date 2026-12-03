@@ -60,6 +60,14 @@ class RadioManagement:
             if previous and previous!=owner:
                 stop=self.broker.stoppers.get(previous)
                 if stop is None:raise ValueError('Current receiver owner cannot be stopped here')
+                if previous=='home' and owner not in ('home','none') and self.home is not None:
+                    # Giving this radio to a data decoder must not audibly
+                    # resume the parked network receiver during USB cleanup.
+                    state=getattr(self.home,'state',None)
+                    if state is not None:
+                        state.set_stream_paused(True)
+                        search=getattr(state,'local_signal_search',None)
+                        if search is not None:search.cancel_for_handoff()
                 stop()
                 deadline=time.monotonic()+10
                 while self.broker.snapshot().get(key)==previous:

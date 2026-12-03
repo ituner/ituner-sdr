@@ -4644,6 +4644,18 @@ def usb_receiver_footer(snapshot):
     return f"USB · {device}"
 
 
+def home_receiver_footer(state, local_receiver, server, stations, capacity):
+    """Describe HOME's active source, never the parked network connection."""
+    if state.external_waterfall_snapshot() or state.external_audio_snapshot():
+        return usb_receiver_footer(local_receiver.snapshot()), None
+    if owrx.is_openwebrx_endpoint(server):
+        return "OPENWEBRX TEST · ON0LLV", None
+    capacity.refresh(server)
+    name = next((bottom_station_title(name, location)
+                 for name, location, endpoint, *_ in stations if endpoint == server), "")
+    return name, capacity.snapshot(server)
+
+
 def active_vosk_model_path():
     """Prefer the model that can remain live on this receiver, with fallback."""
     if VOSK_MODEL_OVERRIDE:
@@ -25665,6 +25677,8 @@ def main():
     rtl_lab.receiver_broker = receiver_broker
     rtl_lab.receiver_devices = lambda: list(adsb_manager.devices)
     def stop_home_receiver():
+        state.set_stream_paused(True)
+        local_signal_search.cancel_for_handoff()
         rtl_lab.stop()
         usb_route_requests.put(('save', None))
     receiver_broker.register('home', stop_home_receiver)
@@ -28132,14 +28146,14 @@ def main():
                 print(f"USB search: {local_search_notice[0]}: {local_search_notice[1]}", flush=True)
                 web_apps.publish_encoder_notice(*local_search_notice, 5.0)
             if hardware_power.consume() and not power_control.open and not power_control.busy:
-                power_control.select('poweroff', hardware=True)
+                power_control.select(None, hardware=True)
                 if web_apps.active:
                     threading.Thread(target=web_apps.close, name='power-return-ui', daemon=True).start()
                 touch_started = False
                 gesture = None
                 set_ui_press_point()
                 wake_controls()
-                print('Hardware power button: shutdown confirmation opened', flush=True)
+                print('Hardware power button: reboot / power off chooser opened', flush=True)
             for event in pygame.event.get():
                 # Desktop close/menu Quit and Cmd-Q must work even while a
                 # modal workspace or an external app blocks radio input.
@@ -30172,6 +30186,8 @@ def main():
                                     hardware_request = power_control.hardware
                                     power_control.cancel()
                                     if not hardware_request:restore_navigation_parent("settings")
+                                elif action in ("reboot", "poweroff"):
+                                    power_control.confirm(action)
                                 elif action == "confirm":
                                     power_control.confirm()
                             wake_controls()
@@ -32476,24 +32492,8 @@ def main():
             # screens. Keep the waterfall's operating controls visible and
             # tappable behind them. Full-canvas tools still own the view.
             control_alpha = 0.0 if menu_open or picker_open or (asr_panel_open and not LCD_800_MODE) or (deepgram_setup_open and not LCD_800_MODE) or network_panel_open or tests_panel_open or font_lab_open or rtl_lab_open or wspr_panel_open or wspr_identity_open or dj_tune_open or filter_panel_open or frequency_entry_open else 1.0
-            selected_station_name = (
-                usb_receiver_footer(rtl_lab.snapshot())
-                if local_iq_active else "OPENWEBRX TEST · ON0LLV"
-                if owrx.is_openwebrx_endpoint(server) else next(
-                    (
-                        bottom_station_title(name, location)
-                        for name, location, candidate_server, *_capacity in all_stations
-                        if candidate_server == server
-                    ),
-                    "",
-                )
-            )
-            # One compact HTTP status request every 20 seconds keeps the
-            # `used/max USERS` annunciator factual without touching the audio
-            # or waterfall sockets.
-            if not owrx.is_openwebrx_endpoint(server):
-                main_receiver_capacity.refresh(server)
-            selected_station_capacity = None if owrx.is_openwebrx_endpoint(server) else main_receiver_capacity.snapshot(server)
+            selected_station_name, selected_station_capacity = home_receiver_footer(
+                state, rtl_lab, server, all_stations, main_receiver_capacity)
             connection_status = state.connection_snapshot()
             connection_timeout_seconds = state.connection_timeout_snapshot()
             connection_retry_seconds = state.connection_retry_snapshot()

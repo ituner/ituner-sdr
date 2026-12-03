@@ -141,7 +141,7 @@ class VHFWorkspace(DecoderStyle, SSTVWorkspace):
                   else APP_UI_STYLE.button.font_family)
         ui.draw_text(cache,20,30,meta['title'].upper(),self.TEXT,25,True,False,'lm',family=family)
         self.text(cache,22,60,meta['label']+' / '+meta['engine'],13,self.MUTED)
-        for x,label,value in ((610,'FREQUENCY',f"{state['settings']['frequency']/1e6:.3f} MHz"),(850,'DECODED',state['messages'])):
+        for x,label,value in ((610,'LISTENING BAND' if self.mode=='ism' and state['enabled'] and state.get('receiving_frequency')==state['settings']['frequency'] else 'SELECTED BAND' if self.mode=='ism' else 'FREQUENCY',f"{state['settings']['frequency']/1e6:g} MHz"),(850,'DECODED',state['messages'])):
             self.text(cache,x,22,label,10,self.MUTED);self.text(cache,x,52,value,23,self.CYAN)
 
     def draw_map(self,cache,state):
@@ -167,14 +167,6 @@ class VHFWorkspace(DecoderStyle, SSTVWorkspace):
 
     def draw_data(self,cache,state):
         records=list(reversed(state['records']));start_y=106
-        if self.mode=='ism':
-            for i,frequency in enumerate((433920000,868300000,915000000,315000000)):
-                x=20+i*198
-                label=f'{frequency/1e6:g} MHz'
-                region='US / EU' if i==0 else 'EU' if i==1 else 'US'
-                self.button(cache,(x,98,x+186,166),label,('band',frequency),region,active=state['settings']['frequency']==frequency)
-            self.button(cache,(812,98,1004,166),'MORE BANDS',('overlay','bands'),'US / EU · tap to tune')
-            start_y=194
         if self.mode in ('meteor','cubesat'):
             orbit=state.get('orbit') or {};self.panel((20,96,1004,218))
             if orbit.get('elevation') is not None:
@@ -195,7 +187,7 @@ class VHFWorkspace(DecoderStyle, SSTVWorkspace):
         if not records:
             self.panel((100,start_y+62,924,start_y+250))
             title='DECODING LRPT IMAGERY' if self.mode=='meteor' and state['messages'] and state['enabled'] else 'PASS CAPTURED' if self.mode=='meteor' and state['messages'] else 'LISTENING FOR DATA' if state['enabled'] else 'READY TO RECEIVE'
-            self.text(cache,132,start_y+102,title,26,self.CYAN)
+            self.text(cache,132,start_y+102,title,26,self.CYAN,width=760)
             for i,line in enumerate(textwrap.wrap(MODES[self.mode]['hint'],85)):
                 self.text(cache,132,start_y+148+i*26,line,18,self.MUTED)
             self.text(cache,132,start_y+222,'Choose a band and USB, then START.' if self.mode=='ism' else 'Choose PROFILE / USB, then START.',17)
@@ -290,9 +282,9 @@ class VHFWorkspace(DecoderStyle, SSTVWorkspace):
         ui.draw_logical_rect(1024,0,1280,800,self.PANEL)
         ui.draw_sidebar_header(cache,MODES[self.mode]['label'].upper())
         items=[('START' if not state['enabled'] else 'STOP',('start' if not state['enabled'] else 'stop',None),state['status']),
-            (('LISTENING BAND' if self.mode=='ism' else 'PROFILE'),('overlay','bands' if self.mode=='ism' else 'profiles'),f"{state['settings']['frequency']/1e6:g} MHz" if self.mode=='ism' else self.session.profile()['name']),
+            (('BAND' if self.mode=='ism' else 'PROFILE'),('overlay','bands' if self.mode=='ism' else 'profiles'),'Choose receiving band' if self.mode=='ism' else self.session.profile()['name']),
             ('USB RECEIVER',('overlay','usb'),state['assigned']['serial'] if state['assigned'] else 'AUTO / SELECT'),
-            ('FREQUENCY',('number','frequency'),f"{state['settings']['frequency']/1e6:.6f} MHz")]
+            ('FREQUENCY',('number','frequency'),'Enter manually' if self.mode=='ism' else f"{state['settings']['frequency']/1e6:.6f} MHz")]
         for index,(label,action,sub) in enumerate(items):self.button(cache,(1034,80+index*72,1270,144+index*72),label,action,sub,active=index==0 and state['enabled'])
         for i,(label,value) in enumerate((('MAP','map'),('DATA','data'),('PRODUCTS','products'),('LOGS','logs'))):
             x=1034+(i%2)*122;y=368+(i//2)*72;self.button(cache,(x,y,x+114,y+64),label,('view',value),active=self.view==value)

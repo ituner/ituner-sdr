@@ -21,7 +21,7 @@ class PowerController:
         self.results = queue.SimpleQueue()
 
     def select(self, action, *, hardware=False):
-        if action not in ACTIONS or self.busy:
+        if (action not in ACTIONS and not (hardware and action is None)) or self.busy:
             return
         self.action = action
         self.hardware = hardware
@@ -34,8 +34,14 @@ class PowerController:
             self.action = None
             self.message = ''
 
-    def confirm(self):
-        if self.busy or self.action not in ACTIONS:
+    def confirm(self, action=None):
+        if self.busy:
+            return
+        if action is not None:
+            if not self.open or not self.hardware or action not in ACTIONS:
+                return
+            self.action = action
+        if self.action not in ACTIONS:
             return
         if not self.available:
             self.message = 'Power controls are not installed on this device.'
@@ -60,16 +66,19 @@ class PowerController:
             pass
 
 
-def boxes(ui):
+def boxes(ui, controller=None):
     back = ui.lcd_drawer_back_box()
+    if controller is not None and controller.hardware:
+        return {'back': back, 'reboot': (32, 304, 368, 371),
+                'poweroff': (392, 304, 728, 371)}
     return {'back': back, 'confirm': (32, 304, 368, 371)}
 
 
 def action_at(controller, ui, x, y):
     if controller.busy:
         return None
-    for name, box in boxes(ui).items():
-        if ui.contains(box, x, y) and (name != 'confirm' or controller.available):
+    for name, box in boxes(ui, controller).items():
+        if ui.contains(box, x, y) and (name == 'back' or controller.available):
             return name
     return None
 
@@ -80,7 +89,10 @@ def draw(controller, ui, cache):
     ui.draw_logical_rect(0, 0, ui.LOGICAL_W, ui.LOGICAL_H, p.surface)
     ui.draw_logical_rect(ui.LCD_NAV_X0, 0, ui.LOGICAL_W, ui.LOGICAL_H, p.sidebar)
     ui.draw_sidebar_header(cache, 'SYSTEM')
-    if controller.action == 'reboot':
+    if controller.hardware:
+        prompt = ((160, 'What would you like to do?', 30, p.text),
+                  (216, 'Reboot the device or power it off.', 22, p.secondary_text))
+    elif controller.action == 'reboot':
         prompt = ((160, 'Restart the device?', 30, p.text),
                   (216, 'It will start again automatically.', 22, p.secondary_text))
     else:
@@ -94,14 +106,19 @@ def draw(controller, ui, cache):
         import textwrap
         for i, line in enumerate(textwrap.wrap(message, 68)[:4]):
             ui.draw_text(cache, 32, 464 + i * 28, line, p.text, 20, False, False, 'lm', family=ui.APP_UI_STYLE.button.font_family)
-    b = boxes(ui)
+    b = boxes(ui, controller)
     enabled = controller.available and not controller.busy
-    visual = ui.draw_styled_button_frame(
-        b['confirm'], danger=enabled,
-        pressed=enabled and ui.ui_button_pressed(b['confirm']))
-    caption = 'PLEASE WAIT' if controller.busy else 'CONFIRM ' + ACTIONS.get(controller.action, 'POWER')
-    ui.draw_text(cache, (b['confirm'][0] + b['confirm'][2]) / 2,
-                 (b['confirm'][1] + b['confirm'][3]) / 2, caption,
-                 visual.text if enabled else p.untested_text, 19, True, False, 'cm',
-                 family=ui.APP_UI_STYLE.button.font_family)
+    actions = (('reboot', 'REBOOT'), ('poweroff', 'POWER OFF')) if controller.hardware else (
+        ('confirm', 'CONFIRM ' + ACTIONS.get(controller.action, 'POWER')),)
+    for name, caption in actions:
+        box = b[name]
+        visual = ui.draw_styled_button_frame(
+            box, danger=enabled,
+            pressed=enabled and ui.ui_button_pressed(box))
+        if controller.busy and (not controller.hardware or name == controller.action):
+            caption = 'PLEASE WAIT'
+        ui.draw_text(cache, (box[0] + box[2]) / 2,
+                     (box[1] + box[3]) / 2, caption,
+                     visual.text if enabled else p.untested_text, 19, True, False, 'cm',
+                     family=ui.APP_UI_STYLE.button.font_family)
     ui.draw_styled_two_line_button(cache, b['back'], 'BACK', '', enabled=not controller.busy)

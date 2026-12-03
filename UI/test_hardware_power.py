@@ -9,7 +9,7 @@ class HardwarePowerTests(unittest.TestCase):
     def test_press_opens_confirmation_without_running_shutdown(self):
         runner=Mock();controller=PowerController(helper=__file__,runner=runner)
         self.button.event(EV_KEY,KEY_POWER,1,10)
-        self.assertTrue(self.button.consume());controller.select('poweroff',hardware=True)
+        self.assertTrue(self.button.consume());controller.select(None,hardware=True)
         self.assertTrue(controller.open);self.assertTrue(controller.hardware);runner.assert_not_called()
         controller.cancel();self.assertFalse(controller.open);runner.assert_not_called()
     def test_release_autorepeat_and_bounce_never_confirm(self):

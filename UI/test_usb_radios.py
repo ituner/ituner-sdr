@@ -91,6 +91,29 @@ class RadioTests(unittest.TestCase):
         service.route(key,'aprs',self.devices)
         self.assertEqual(events,['stop',(('aprs','configure'),{'selection':key}),(('aprs','start'),{})])
 
+    def test_home_to_sensor_route_pauses_before_usb_releases_network_audio(self):
+        key=self.devices[0]['id'];self.broker.acquire('home',key);events=[]
+        state=SimpleNamespace(set_stream_paused=lambda value:events.append(('pause',value)),
+                              local_signal_search=SimpleNamespace(cancel_for_handoff=lambda:events.append('cancel_scan')))
+        home=SimpleNamespace(state=state)
+        self.broker.register('home',lambda:(events.append('stop'),self.broker.release('home')))
+        hub=SimpleNamespace(sessions={},sensor_receivers={'ism':Mock()},
+                            control=lambda *a,**k:events.append((a,k)))
+        service=RadioManagement(self.registry,self.broker,vhf=hub,home=home)
+        service.route(key,'ism',self.devices)
+        self.assertEqual(events,[('pause',True),'cancel_scan','stop',
+            (('ism','configure'),{'selection':key}),(('ism','start'),{})])
+
+    def test_sensor_on_other_usb_does_not_pause_home_receiver(self):
+        home_key=self.devices[0]['id'];sensor_key=self.devices[1]['id']
+        self.broker.acquire('home',home_key)
+        state=Mock();home=SimpleNamespace(state=state)
+        hub=SimpleNamespace(sessions={},sensor_receivers={'ism':Mock()},control=Mock())
+        service=RadioManagement(self.registry,self.broker,vhf=hub,home=home)
+        service.route(sensor_key,'ism',self.devices)
+        state.set_stream_paused.assert_not_called()
+        self.assertEqual(self.broker.snapshot()[home_key],'home')
+
     def test_am_fm_service_choices_use_home_with_explicit_demodulator(self):
         start=Mock();service=RadioManagement(self.registry,self.broker,home_request=start)
         self.assertIn(('home_am','AM Radio'),service.services())
