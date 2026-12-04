@@ -4,6 +4,9 @@ This optional profile reproduces the custom CM5 carrier's working audio setup.
 It does not apply to the original LCD machine's USB audio hardware. It installs
 no display/touch driver and changes no orientation or touch mapping.
 
+For microphone gain and the local input-level meter, see
+[CM5 microphone settings and level check](cm5-microphone.md).
+
 ## Installation
 
 On the custom carrier, with an already working display:

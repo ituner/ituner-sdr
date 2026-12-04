@@ -1485,6 +1485,7 @@ TEST_FONT_BOX = (492, 178, 918, 232)
 TEST_OPENWEBRX_BOX = (42, 244, 468, 298)
 TEST_RUN_BOX = (492, 244, 918, 298)
 TEST_SINE_BOX = (492, 310, 918, 366)
+TEST_MIC_BOX = (42, 310, 468, 366)
 TEST_BACK_BOX = (0, 0, 0, 0)
 # This deliberately fixed public receiver is a protocol/display smoke test,
 # not a directory entry. The isolated Tests tile always restores the prior
@@ -1864,7 +1865,7 @@ POPUP_LAYOUT_BASE = {
               AUDIO_FILTER_BOX, AUDIO_RESET_BOX, AUDIO_TONE_BOX, AUDIO_BACKEND_BOX),
     "tests": (TEST_PANEL_BOX, TEST_DJ_BOX, TEST_RTL_BOX,
               TEST_PATTERN_BOX, TEST_FONT_BOX, TEST_OPENWEBRX_BOX, TEST_RUN_BOX,
-              TEST_SINE_BOX),
+              TEST_SINE_BOX, TEST_MIC_BOX),
     "rtl_lab": (RTL_LAB_PANEL_BOX, RTL_LAB_PROBE_BOX, RTL_LAB_PRESET_BOX,
                 RTL_LAB_RUN_BOX, RTL_LAB_BACK_BOX),
     "wspr": (WSPR_PANEL_BOX, WSPR_GRAPH_BOX, WSPR_WINDOW_BOXES,
@@ -1895,7 +1896,7 @@ def configure_popup_layout():
     global AUDIO_DENOISE_BOX, AUDIO_NOTCH_BOX, AUDIO_DEEMP_BOX
     global AUDIO_FILTER_BOX, AUDIO_RESET_BOX, AUDIO_TONE_BOX, AUDIO_BACKEND_BOX
     global FONT_LAB_BACK_BOX, WSPR_EXPANDED_LOG_BACK_BOX
-    global TEST_PANEL_BOX, TEST_DJ_BOX, TEST_RTL_BOX, TEST_PATTERN_BOX, TEST_FONT_BOX, TEST_OPENWEBRX_BOX, TEST_RUN_BOX, TEST_SINE_BOX, TEST_BACK_BOX
+    global TEST_PANEL_BOX, TEST_DJ_BOX, TEST_RTL_BOX, TEST_PATTERN_BOX, TEST_FONT_BOX, TEST_OPENWEBRX_BOX, TEST_RUN_BOX, TEST_SINE_BOX, TEST_MIC_BOX, TEST_BACK_BOX
     global RTL_LAB_PANEL_BOX, RTL_LAB_PROBE_BOX, RTL_LAB_PRESET_BOX, RTL_LAB_RUN_BOX, RTL_LAB_BACK_BOX
     global WSPR_PANEL_BOX, WSPR_GRAPH_BOX, WSPR_WINDOW_BOXES, WSPR_BAND_GRID_BOX, WSPR_IDENTITY_BOX
     global DJ_PANEL_BOX, DJ_TRACK_BOX, DJ_STEP_BOX, DJ_RANGE_BOX, DJ_RATE_BOX, DJ_RETURN_BOX
@@ -1957,7 +1958,7 @@ def configure_popup_layout():
     dy = offset("tests")
     (TEST_PANEL_BOX, TEST_DJ_BOX, TEST_RTL_BOX,
      TEST_PATTERN_BOX, TEST_FONT_BOX, TEST_OPENWEBRX_BOX,
-     TEST_RUN_BOX, TEST_SINE_BOX) = (
+     TEST_RUN_BOX, TEST_SINE_BOX, TEST_MIC_BOX) = (
         popup_shift_box(box, dy) for box in POPUP_LAYOUT_BASE["tests"]
     )
     TEST_BACK_BOX = (0, 0, 0, 0)
@@ -1974,6 +1975,7 @@ def configure_popup_layout():
         TEST_OPENWEBRX_BOX = (left_x0, rows[2], left_x1, rows[2] + row_h)
         TEST_RUN_BOX = (right_x0, rows[2], right_x1, rows[2] + row_h)
         TEST_SINE_BOX = (right_x0, rows[3], right_x1, rows[3] + row_h)
+        TEST_MIC_BOX = (left_x0, rows[3], left_x1, rows[3] + row_h)
         TEST_BACK_BOX = lcd_drawer_back_box()
         FONT_LAB_BACK_BOX = lcd_drawer_back_box()
         WSPR_EXPANDED_LOG_BACK_BOX = lcd_drawer_back_box()
@@ -2540,6 +2542,7 @@ def dual_vfo_receiver_picker_action_at(x, y, station_count, page):
     return None, None
 SETTINGS_MENU_ITEMS = (
     ("network", "Wi-Fi / ETHERNET"),
+    ("microphone", "MIC"),
     ("radio_info", "RADIO / USER"),
     ("usb_radios", "USB-RADIOS"),
     ("stats", "CPU LOAD"),
@@ -12483,6 +12486,8 @@ def tests_option_at(x, y):
         return "back"
     if contains(TEST_SINE_BOX, x, y):
         return "audio_test"
+    if contains(TEST_MIC_BOX, x, y):
+        return "microphone"
     if contains(TEST_DJ_BOX, x, y):
         return "dj"
     if contains(TEST_RTL_BOX, x, y):
@@ -12562,6 +12567,7 @@ def draw_tests_panel(text_cache, pattern_index, sweep, openwebrx_active=False):
         draw_settings_leaf_sidebar(text_cache, "APPS", "TOOLS & DIAGNOSTICS")
         for box, title, detail, active in (
             (TEST_SINE_BOX, "AUDIO TEST", "SINE WAVE", False),
+            (TEST_MIC_BOX, "MIC CHECK", "INPUT LEVEL", False),
             (TEST_DJ_BOX, "DJ TUNE", "LIVE DIAL", False),
             (TEST_RTL_BOX, "LOCAL SDR", "USB RX", False),
             (TEST_PATTERN_BOX, pattern_name, f"{len(offsets_khz)} TUNES", False),
@@ -12580,6 +12586,7 @@ def draw_tests_panel(text_cache, pattern_index, sweep, openwebrx_active=False):
     draw_section_divider(x0, y1, x1)
     draw_text(text_cache, 36, y0 + 22, "TESTS", (229, 243, 246), 18, True, True, "lm")
     draw_tests_button(text_cache, TEST_SINE_BOX, "AUDIO TEST", "SINE WAVE / OUTPUT LEVEL")
+    draw_tests_button(text_cache, TEST_MIC_BOX, "MIC CHECK", "MICROPHONE / INPUT LEVEL")
     draw_tests_button(text_cache, TEST_DJ_BOX, "DJ TUNE", "LIVE FINGER DIAL  /  100 Hz DETENTS")
     draw_tests_button(text_cache, TEST_RTL_BOX, "LOCAL SDR", "RTL-SDR + AIRSPY HF+  /  USB RECEIVERS")
     draw_tests_button(text_cache, TEST_PATTERN_BOX, pattern_name, f"{len(offsets_khz)} TUNES  /  RETURNS TO START")
@@ -17378,11 +17385,14 @@ def lcd_nav_box(index, item_count=None, has_back=False):
     if has_back and item_count == len(SETTINGS_MENU_ITEMS):
         if index == item_count - 1:
             return lcd_drawer_back_box()
-        rows = 1 + math.ceil((item_count - 2) / 2)
+        # Network and MIC get full-width entry points; retain the established
+        # pairs below them, including REBOOT / SHUT DOWN.
+        rows = 2 + math.ceil((item_count - 3) / 2)
         top = lcd_drawer_back_box()[1] - rows * (LCD_NAV_TILE_H + LCD_NAV_GAP)
-        if index == 0:
-            return LCD_NAV_X0 + 10, top, LOGICAL_W - 10, top + LCD_NAV_TILE_H
-        col, row = (index - 1) % 2, (index - 1) // 2 + 1
+        if index < 2:
+            y0 = top + index * (LCD_NAV_TILE_H + LCD_NAV_GAP)
+            return LCD_NAV_X0 + 10, y0, LOGICAL_W - 10, y0 + LCD_NAV_TILE_H
+        col, row = (index - 2) % 2, (index - 2) // 2 + 2
         x0 = LCD_NAV_X0 + 10 + col * (LCD_NAV_TILE_W + LCD_NAV_GAP)
         y0 = top + row * (LCD_NAV_TILE_H + LCD_NAV_GAP)
         return x0, y0, x0 + LCD_NAV_TILE_W, y0 + LCD_NAV_TILE_H
@@ -22012,6 +22022,7 @@ TOOLBOX_CONTINUOUS_GESTURES = frozenset((
     "display_readonly",  # Auto/Off level instruments never act on touches.
     "audio_header",  # Quiet title, with no button action or confirmation tone.
     "audio_test",
+    "microphone",
     "audio_volume",
     "home_volume",
     "audio_squelch_level",
@@ -25633,6 +25644,8 @@ def main():
     from cw_monitor import CWManager
     from cw_workspace import CWWorkspace
     cw_manager = CWManager(kiwi, args.user)
+    from microphone_settings import MicrophoneSettingsWorkspace
+    microphone_workspace = MicrophoneSettingsWorkspace(sys.modules[__name__])
     from audio_test import AudioTestWorkspace
     audio_test_workspace = AudioTestWorkspace(sys.modules[__name__], args, state,
         available=lambda: not dual_audio_mixer.active_snapshot())
@@ -26960,6 +26973,7 @@ def main():
         seek_view.close()
         interface_settings.open = False
         audio_test_workspace.close()
+        microphone_workspace.close()
         station_workspace.open=False
         usb_radios_workspace.open=False
         application_update.open = False
@@ -27076,6 +27090,12 @@ def main():
             settings_menu_open=digital_menu_open=False
             picker_open=radio_setup_open=display_setup_open=filter_drawer_open=receiver_home_panel_open=fan_curve_panel_open=audio_panel_open=asr_panel_open=False
             tests_panel_open=dj_tune_open=filter_panel_open=False
+        elif kind == "microphone":
+            microphone_workspace.show(parent)
+            settings_menu_open = digital_menu_open = False
+            picker_open = radio_setup_open = display_setup_open = filter_drawer_open = False
+            receiver_home_panel_open = fan_curve_panel_open = audio_panel_open = asr_panel_open = False
+            tests_panel_open = dj_tune_open = filter_panel_open = network_panel_open = False
         elif kind == "radio_info":
             station_workspace.show()
             settings_menu_open=digital_menu_open=False
@@ -27580,7 +27600,7 @@ def main():
             or wspr_panel_open or wspr_identity_open or dj_tune_open or rtl_lab_open or font_lab_open
             or filter_panel_open or dual_vfo_open or dual_vfo_mode_open or dual_vfo_picker_open
             or theme_editor.open or smeter_picker.open or application_update.open or power_control.open
-            or audio_test_workspace.open or station_workspace.open
+            or audio_test_workspace.open or microphone_workspace.open or station_workspace.open
             or usb_radios_workspace.open or cw_workspace.open
             or qrss_workspace.open or hell_workspace.open or sstv_workspace.open
             or usb_popup.visible() or web_apps.blocks_touch
@@ -27604,7 +27624,7 @@ def main():
             or wspr_panel_open or wspr_identity_open or web_apps.blocks_touch
             or adsb_workspace.open or vhf_workspace.open or seek_view.open
             or application_update.open or power_control.open
-            or audio_test_workspace.open or station_workspace.open or usb_radios_workspace.open
+            or audio_test_workspace.open or microphone_workspace.open or station_workspace.open or usb_radios_workspace.open
             or cw_workspace.open or qrss_workspace.open or hell_workspace.open or sstv_workspace.open
         )
 
@@ -27703,7 +27723,7 @@ def main():
             not theme_editor.open
             # These screens position BACK themselves and span the whole canvas.
             # Moving the last 256 pixels would slice their charts and controls.
-            and not (network_panel_open or seek_view.open or audio_test_workspace.open or adsb_workspace.open or station_workspace.open or usb_radios_workspace.open
+            and not (network_panel_open or seek_view.open or audio_test_workspace.open or microphone_workspace.open or adsb_workspace.open or station_workspace.open or usb_radios_workspace.open
                      or cw_workspace.open or qrss_workspace.open or hell_workspace.open or sstv_workspace.open
                      or (vhf_workspace.open and (vhf_workspace.mode == 'spectrum' or vhf_workspace.dongles.open)))
             and not ((wspr_panel_open and not (wspr_expanded_waterfall_open or wspr_expanded_graph_open)) or font_lab_open or rtl_lab_open
@@ -27755,7 +27775,7 @@ def main():
         # Fullscreen workspaces own their visible right edge too. Without
         # this guard, the desktop-only permanent rail could steal a click
         # from WSPR's top-band actions or transparent Home button.
-        if picker_open or wspr_panel_open or application_update.open or power_control.open:
+        if picker_open or wspr_panel_open or application_update.open or power_control.open or microphone_workspace.open:
             return None
         window_w, window_h = pygame.display.get_window_size()
         nx = round(position[0] * NATIVE_W / max(1, window_w))
@@ -28146,6 +28166,7 @@ def main():
                 print(f"USB search: {local_search_notice[0]}: {local_search_notice[1]}", flush=True)
                 web_apps.publish_encoder_notice(*local_search_notice, 5.0)
             if hardware_power.consume() and not power_control.open and not power_control.busy:
+                microphone_workspace.close()
                 power_control.select(None, hardware=True)
                 if web_apps.active:
                     threading.Thread(target=web_apps.close, name='power-return-ui', daemon=True).start()
@@ -28224,6 +28245,11 @@ def main():
                     )
                     if deepgram_key_error:
                         last_vosc_error_key = ()
+                    wake_controls()
+                elif event.type == pygame.KEYDOWN and microphone_workspace.open:
+                    if event.key == pygame.K_ESCAPE:
+                        microphone_workspace.close()
+                        restore_navigation_parent(microphone_workspace.parent)
                     wake_controls()
                 elif event.type == pygame.KEYDOWN and usb_radios_workspace.open:
                     if event.key==pygame.K_ESCAPE:
@@ -28618,6 +28644,9 @@ def main():
                             elif seek_view.open:
                                 gesture = "smart_seek"
                                 seek_view.press(x, y, points=points)
+                            elif microphone_workspace.open:
+                                gesture = "microphone"
+                                scope_drag_eligible = False
                             elif audio_test_workspace.open:
                                 gesture = "audio_test"
                             elif power_control.open:
@@ -30632,6 +30661,12 @@ def main():
                             wake_controls()
                         elif touch_started and gesture == "wspr_workspace_outside":
                             wake_controls()
+                        elif touch_started and gesture == "microphone":
+                            if max(abs(x-start_x), abs(y-start_y)) <= args.tap_px:
+                                microphone_workspace.tap(x, y)
+                                if not microphone_workspace.open:
+                                    restore_navigation_parent(microphone_workspace.parent)
+                            wake_controls()
                         elif touch_started and gesture == "audio_test":
                             if max(abs(x-start_x), abs(y-start_y)) <= args.tap_px:
                                 audio_test_workspace.tap(x, y)
@@ -30643,6 +30678,9 @@ def main():
                                 if choice == "back":
                                     tests_panel_open = False
                                     restore_navigation_parent(tests_parent)
+                                elif choice == "microphone":
+                                    tests_panel_open = False
+                                    microphone_workspace.show("apps")
                                 elif choice == "audio_test":
                                     audio_test_workspace.open = True
                                 elif choice == "dj":
@@ -32366,7 +32404,7 @@ def main():
                 or network_panel_open or tests_panel_open or asr_panel_open or deepgram_setup_open
                 or wspr_panel_open or wspr_identity_open or dj_tune_open or rtl_lab_open or font_lab_open
                 or theme_editor.open or smeter_picker.open or seek_view.open
-                or dual_vfo_open or band_navigation_open
+                or microphone_workspace.open or dual_vfo_open or band_navigation_open
             ):
                 set_home_rail_hidden(False)
             GL.glClearColor(0, 0, 0, 1)
@@ -33070,6 +33108,8 @@ def main():
                 sstv_workspace.draw(text_cache, wspr_receiver_choices())
             if audio_test_workspace.open:
                 audio_test_workspace.draw(text_cache, audio_volume)
+            if microphone_workspace.open:
+                microphone_workspace.draw(text_cache)
             if station_workspace.open:
                 station_workspace.draw(text_cache)
             if usb_radios_workspace.open:
@@ -33226,6 +33266,7 @@ def main():
         write_remembered_view(save_current_frequency=True)
         seek_view.shutdown()
         long_scan.close()
+        microphone_workspace.shutdown()
         audio_test_workspace.close()
         if audio_test_workspace.test.thread:
             audio_test_workspace.test.thread.join(timeout=2.0)
