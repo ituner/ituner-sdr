@@ -498,6 +498,7 @@ RADIOGARDEN_ZOOM_TAP_FACTOR = (RADIOGARDEN_ZOOM_MAX / RADIOGARDEN_ZOOM_MIN) ** (
 # The Globe's resting entry view is a regional satellite close-up of the
 # operator's own location, not a stale or arbitrary part of the world.
 GLOBE_DEFAULT_SCALE = 2.2
+GLOBE_FINE_ZOOM_FACTOR = 1.22
 SPECTRUM_PEAK_HOLD_SECONDS = 10.0
 # A responsive radio meter should rise nearly immediately, settle back more
 # gently, and retain a brief, decaying indication of recent peaks.
@@ -14327,9 +14328,16 @@ def receiver_map_zoom_boxes():
     return RADIOGARDEN_ZOOM_IN_BOX, RADIOGARDEN_ZOOM_OUT_BOX
 
 
-# The Globe legend is a colour key for the receiver source groups. Each chip
-# is a toggle: switching a group off removes its dots from the globe (and from
-# the tap surface) without touching the saved favorites or health records.
+def receiver_map_zoom_scale(scale, steps, factor):
+    max_steps = math.ceil(math.log(RADIOGARDEN_ZOOM_MAX / RADIOGARDEN_ZOOM_MIN, factor))
+    return clamp(
+        scale * factor ** clamp(steps, -max_steps, max_steps),
+        RADIOGARDEN_ZOOM_MIN, RADIOGARDEN_ZOOM_MAX,
+    )
+
+
+# The Globe legend selects one receiver source. Rendering and hit testing use
+# the same selection.
 RECEIVER_MAP_GROUP_ORDER = ("kiwi", "openwebrx", "local", "fmdx")
 RECEIVER_MAP_GROUP_LABELS = {
     "kiwi": "KIWI",
@@ -14345,18 +14353,9 @@ RECEIVER_MAP_GROUP_COLORS = {
     "local": (255, 208, 92, 235),
     "fmdx": (255, 154, 61, 245),
 }
-# Session-only visibility; groups the operator has switched off in the legend.
-RECEIVER_MAP_HIDDEN_GROUPS = set()
-# Legend filters match the Receivers category rows. Their full-width line
-# carries the dot colour when visible and turns gray when hidden.
+RECEIVER_MAP_DEFAULT_GROUP = "kiwi"
+_receiver_map_selected_group = RECEIVER_MAP_DEFAULT_GROUP
 RECEIVER_MAP_LEGEND_RAIL_TOP = 64 + 16
-RECEIVER_MAP_LEGEND_FONT_SIZE = 14
-RECEIVER_MAP_LEGEND_TEXT_LINES = {
-    "kiwi": ("KIWI",),
-    "openwebrx": ("OPENWEBRX",),
-    "local": ("LAN",),
-    "fmdx": ("FM-DX",),
-}
 
 
 def receiver_map_group(receiver):
@@ -14371,25 +14370,22 @@ def receiver_map_group(receiver):
 
 
 def receiver_map_group_visible(group):
-    return group not in RECEIVER_MAP_HIDDEN_GROUPS
+    return group == _receiver_map_selected_group
 
 
-def receiver_map_toggle_group(group):
-    """Flip a legend group and report whether it is visible afterwards."""
-    if group in RECEIVER_MAP_HIDDEN_GROUPS:
-        RECEIVER_MAP_HIDDEN_GROUPS.discard(group)
-        return True
-    RECEIVER_MAP_HIDDEN_GROUPS.add(group)
-    return False
+def receiver_map_select_group(group):
+    global _receiver_map_selected_group
+    _receiver_map_selected_group = group
 
 
 def receiver_map_reset_groups():
-    RECEIVER_MAP_HIDDEN_GROUPS.clear()
+    receiver_map_select_group(RECEIVER_MAP_DEFAULT_GROUP)
 
 
 def receiver_map_legend_entries(receivers):
-    """Ordered (group, label, color) for the groups present on the globe."""
-    present = {receiver_map_group(receiver) for receiver in receivers}
+    """Keep the default and selected buttons available during feed refreshes."""
+    present = {RECEIVER_MAP_DEFAULT_GROUP, _receiver_map_selected_group}
+    present.update(receiver_map_group(receiver) for receiver in receivers)
     return tuple(
         (group, RECEIVER_MAP_GROUP_LABELS[group], RECEIVER_MAP_GROUP_COLORS[group])
         for group in RECEIVER_MAP_GROUP_ORDER if group in present
@@ -14421,11 +14417,6 @@ def receiver_map_legend_boxes(receivers, box=None):
         )
         boxes.append((group, (x0, y, x0 + width, y + RECEIVER_PICKER_CATEGORY_HEIGHT)))
     return tuple(boxes)
-
-
-def receiver_map_legend_label(group, active):
-    """Name the action, not the state: HIDE a visible group, SHOW a hidden one."""
-    return f"{'HIDE' if active else 'SHOW'} {RECEIVER_MAP_GROUP_LABELS[group]}"
 
 
 def receiver_map_legend_at(x, y, receivers, box=None):
@@ -14821,6 +14812,8 @@ def draw_receiver_map(
             selected_point[0], selected_point[1], max(2.0, dot_size),
             selected_color, 24,
         )
+    if selected and not receiver_map_group_visible(receiver_map_group(selected)):
+        selected = None
     state_label = {
         "connecting": "CONNECTING",
         "retrying": "RETRYING",
@@ -14845,7 +14838,7 @@ def draw_receiver_map(
     draw_logical_line(cx, cy - 70, cx, cy - 24, reticle, 2)
     draw_logical_line(cx, cy + 24, cx, cy + 70, reticle, 2)
     hovered = next((receiver for receiver in receivers if receiver["server"] == hover_server), None)
-    if hovered:
+    if hovered and receiver_map_group_visible(receiver_map_group(hovered)):
         hover_detail = bottom_station_title(hovered["name"], hovered["location"])
         hover_point = radiogarden_project(hovered, center_lon, center_lat, box, scale)
         if hover_point:
@@ -14884,8 +14877,7 @@ def draw_receiver_map(
         family=APP_UI_STYLE.button.font_family,
     )
 
-    # Compact visibility filters pair each source name with its dot colour.
-    # A hidden source keeps a gray square in the same position.
+    # The selected source uses its dot colour. Other choices use gray.
     for legend_group, (lx0, ly0, lx1, ly1) in receiver_map_legend_boxes(receivers):
         legend_active = receiver_map_group_visible(legend_group)
         pressed = ui_button_pressed((lx0, ly0, lx1, ly1))
@@ -25707,8 +25699,27 @@ def main():
         print(f"gl zoom {new_zoom} span {kiwi.zoom_to_span_khz(new_zoom):.1f} kHz", flush=True)
         return True
 
+    def change_receiver_map_zoom(steps, factor=RADIOGARDEN_ZOOM_TAP_FACTOR):
+        nonlocal picker_map_lock_target, picker_map_zoom_target
+        nonlocal picker_map_inertia_yaw, picker_map_inertia_pitch
+        nonlocal picker_map_notice, picker_map_notice_until
+        # Accumulate quick detents on the pending manual zoom, even while the
+        # animation is still catching up. Direct input takes over auto-focus.
+        scale = picker_map_scale
+        if picker_map_lock_target is None and picker_map_zoom_target is not None:
+            scale = picker_map_zoom_target
+        picker_map_lock_target = None
+        picker_map_inertia_yaw = picker_map_inertia_pitch = 0.0
+        picker_map_zoom_target = receiver_map_zoom_scale(scale, steps, factor)
+        picker_map_notice = "GLOBE ZOOM"
+        picker_map_notice_until = time.monotonic() + 1.2
+        wake_controls()
+
     def apply_zoom_knob(steps):
         if shared_keyboard_open() or web_apps.blocks_touch:
+            return
+        if picker_open and picker_map_open:
+            change_receiver_map_zoom(steps, GLOBE_FINE_ZOOM_FACTOR)
             return
         if adsb_workspace.open:
             if adsb_workspace.zoom_knob(steps):
@@ -27090,18 +27101,28 @@ def main():
         nonlocal picker_map_selected_server, picker_map_hover_server
         active_server, _frequency, _zoom, _smeter, _view, _generation = receiver_list_active_state().snapshot()
         picker_map_selected_server = active_server
-        picker_map_hover_server = active_server
-        receiver = next(
-            (
-                item for item in globe_receivers
-                if receiver_servers_match(item.get("server"), active_server)
-            ),
-            None,
-        )
-        if receiver is not None:
-            RECEIVER_MAP_HIDDEN_GROUPS.discard(receiver_map_group(receiver))
+        picker_map_hover_server = None
         return focus_receiver_map_on_server(active_server) or focus_receiver_map_on_home()
 
+    def open_receiver_map():
+        nonlocal picker_map_open, picker_map_garden_mode, picker_map_view, search_open, globe_fetch_started
+        picker_map_open = True
+        picker_map_garden_mode = True
+        picker_map_view = GLOBE_DEFAULT_VIEW
+        search_open = False
+        receiver_map_reset_groups()
+        focus_receiver_map_on_active()
+        if not globe_fetch_started:
+            globe_fetch_started = True
+            threading.Thread(target=refresh_globe_receivers,
+                             args=(globe_result_queue,), daemon=True).start()
+
+    def select_receiver_map_group(group):
+        nonlocal picker_map_hover_server, picker_map_notice, picker_map_notice_until
+        receiver_map_select_group(group)
+        picker_map_hover_server = None
+        picker_map_notice = RECEIVER_MAP_GROUP_LABELS[group]
+        picker_map_notice_until = time.monotonic() + 1.6
 
     def submit_network_password():
         nonlocal network_notice, network_connect_pending
@@ -27114,8 +27135,7 @@ def main():
 
     def apply_v4_button(role):
         """Dispatch debounced input on the UI thread through existing actions."""
-        nonlocal preferences_dirty, band_navigation_open, picker_map_open
-        nonlocal picker_map_garden_mode, picker_map_view, globe_fetch_started
+        nonlocal preferences_dirty, band_navigation_open
         nonlocal inertia_velocity_khz_s, inertia_active, anim_start
         nonlocal network_panel_open, cpu_utilization_graph_open, fmdx_disclaimer_open
         if role == "ptt":
@@ -27163,14 +27183,7 @@ def main():
             activate_navigation_item(next(i for i, item in enumerate(MENU_ITEMS) if item[0] == "display"))
         elif role == "map":
             activate_navigation_item(next(i for i, item in enumerate(MENU_ITEMS) if item[0] == "rx"))
-            picker_map_open = True
-            picker_map_garden_mode = True
-            picker_map_view = GLOBE_DEFAULT_VIEW
-            focus_receiver_map_on_active()
-            if not globe_fetch_started:
-                globe_fetch_started = True
-                threading.Thread(target=refresh_globe_receivers,
-                                 args=(globe_result_queue,), daemon=True).start()
+            open_receiver_map()
         wake_controls()
         print(f"V4 button {role} {'closed' if close else 'opened'}", flush=True)
 
@@ -27379,12 +27392,7 @@ def main():
                             if picker_open and picker_map_open else None
                         )
                         if legend_group:
-                            legend_visible = receiver_map_toggle_group(legend_group)
-                            picker_map_notice = (
-                                f"{RECEIVER_MAP_GROUP_LABELS[legend_group]} "
-                                f"{'SHOWN' if legend_visible else 'HIDDEN'}"
-                            )
-                            picker_map_notice_until = time.monotonic() + 1.6
+                            select_receiver_map_group(legend_group)
                         elif (
                             picker_open and picker_map_open and contains(PICKER_MAP_BOX, map_x, map_y)
                             and not contains(receiver_directory_refresh_box(), map_x, map_y)
@@ -27457,7 +27465,7 @@ def main():
                     elif picker_open and picker_map_open:
                         picker_map_zoom_target = None
                         picker_map_scale = clamp(
-                            picker_map_scale * (1.22 if event.y > 0 else 1 / 1.22),
+                            picker_map_scale * (GLOBE_FINE_ZOOM_FACTOR if event.y > 0 else 1 / GLOBE_FINE_ZOOM_FACTOR),
                             RADIOGARDEN_ZOOM_MIN,
                             RADIOGARDEN_ZOOM_MAX,
                         )
@@ -30577,18 +30585,7 @@ def main():
                         elif touch_started and gesture == "picker_map_open":
                             moved = max(abs(x - start_x), abs(y - start_y))
                             if moved <= args.tap_px:
-                                picker_map_open = True
-                                picker_map_garden_mode = True
-                                # Every entry returns to the resting satellite view.
-                                picker_map_view = GLOBE_DEFAULT_VIEW
-                                focus_receiver_map_on_active()
-                                search_open = False
-                                if not globe_fetch_started:
-                                    globe_fetch_started = True
-                                    threading.Thread(
-                                        target=refresh_globe_receivers,
-                                        args=(globe_result_queue,), daemon=True,
-                                    ).start()
+                                open_receiver_map()
                             wake_controls()
                         elif touch_started and gesture == "picker_map_list":
                             moved = max(abs(x - start_x), abs(y - start_y))
@@ -30610,29 +30607,13 @@ def main():
                             if moved <= args.tap_px:
                                 legend_group = receiver_map_legend_at(x, y, globe_receivers)
                                 if legend_group:
-                                    legend_visible = receiver_map_toggle_group(legend_group)
-                                    picker_map_notice = (
-                                        f"{RECEIVER_MAP_GROUP_LABELS[legend_group]} "
-                                        f"{'SHOWN' if legend_visible else 'HIDDEN'}"
-                                    )
-                                    picker_map_notice_until = time.monotonic() + 1.6
+                                    select_receiver_map_group(legend_group)
                             wake_controls()
                         elif touch_started and gesture == "picker_map_zoom":
                             moved = max(abs(x - start_x), abs(y - start_y))
                             if moved <= args.tap_px:
-                                zoom_in_box, zoom_out_box = receiver_map_zoom_boxes()
-                                zooming_in = contains(zoom_in_box, x, y)
-                                factor = RADIOGARDEN_ZOOM_TAP_FACTOR if zooming_in else 1.0 / RADIOGARDEN_ZOOM_TAP_FACTOR
-                                picker_map_lock_target = None
-                                picker_map_inertia_yaw = picker_map_inertia_pitch = 0.0
-                                picker_map_zoom_target = clamp(
-                                    picker_map_scale * factor,
-                                    RADIOGARDEN_ZOOM_MIN,
-                                    RADIOGARDEN_ZOOM_MAX,
-                                )
-                                picker_map_notice = "GLOBE ZOOM"
-                                picker_map_notice_until = time.monotonic() + 1.2
-                            wake_controls()
+                                zoom_in_box, _zoom_out_box = receiver_map_zoom_boxes()
+                                change_receiver_map_zoom(1 if contains(zoom_in_box, x, y) else -1)
                         elif touch_started and gesture == "picker_map_garden":
                             moved = max(abs(x - start_x), abs(y - start_y))
                             if moved <= args.tap_px:

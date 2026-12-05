@@ -36,11 +36,12 @@ class DispatchTests(unittest.TestCase):
     def setUpClass(cls):
         # Execute the actual nested UI handler with controlled UI dependencies.
         tree = ast.parse(Path(__file__).with_name('kiwi_gl_display.py').read_text())
-        handler = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
-                       and n.name == 'apply_v4_button')
-        handler.body = [ast.Global(names=n.names) if isinstance(n, ast.Nonlocal)
-                        else n for n in handler.body]
-        cls.code = compile(ast.fix_missing_locations(ast.Module(body=[handler], type_ignores=[])),
+        handlers = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+                    and node.name in ('apply_v4_button', 'open_receiver_map')]
+        for handler in handlers:
+            handler.body = [ast.Global(names=node.names) if isinstance(node, ast.Nonlocal)
+                            else node for node in handler.body]
+        cls.code = compile(ast.fix_missing_locations(ast.Module(body=handlers, type_ignores=[])),
                            'button-dispatch', 'exec')
 
     def setUp(self):
@@ -53,6 +54,7 @@ class DispatchTests(unittest.TestCase):
                         shared_keyboard_open=Mock(return_value=False),
                         web_apps=SimpleNamespace(blocks_touch=False),
                         activate_navigation_item=Mock(), focus_receiver_map_on_active=Mock(),
+                        receiver_map_reset_groups=Mock(), search_open=True,
                         MENU_ITEMS=(('rx', 'RECEIVERS'), ('display', 'DISPLAY')),
                         GLOBE_DEFAULT_VIEW='globe', globe_fetch_started=True)
         for name in ('radio_setup_open', 'band_navigation_open', 'display_setup_open',
@@ -87,7 +89,9 @@ class DispatchTests(unittest.TestCase):
         self.press('map')
         self.env['activate_navigation_item'].assert_called_once_with(0)
         self.env['focus_receiver_map_on_active'].assert_called_once()
+        self.env['receiver_map_reset_groups'].assert_called_once()
         self.assertTrue(self.env['picker_map_open'])
+        self.assertFalse(self.env['search_open'])
 
     def test_display_uses_existing_destination(self):
         self.press('display')

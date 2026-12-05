@@ -1546,7 +1546,7 @@ class ReceiverMapLegendTests(unittest.TestCase):
 
     def test_legend_draws_small_color_squares_before_labels(self):
         receivers = self.receivers()
-        ui.receiver_map_toggle_group('fmdx')
+        ui.receiver_map_select_group('fmdx')
         with patch.object(ui, 'draw_receiver_map_satellite', return_value=False), \
              patch.object(ui, 'draw_logical_rect') as rectangles, \
              patch.object(ui, 'draw_logical_line'), \
@@ -1563,8 +1563,8 @@ class ReceiverMapLegendTests(unittest.TestCase):
                                  '', None, 'idle', {}, map_view='satellite_only')
         calls = [call.args for call in rectangles.call_args_list]
         for group, (x0, y0, x1, y1) in ui.receiver_map_legend_boxes(receivers):
-            color = (ui.APP_UI_STYLE.palette.secondary_text if group == 'fmdx'
-                     else ui.RECEIVER_MAP_GROUP_COLORS[group])
+            color = (ui.RECEIVER_MAP_GROUP_COLORS[group] if group == 'fmdx'
+                     else ui.APP_UI_STYLE.palette.secondary_text)
             self.assertIn((x0 + 12, (y0+y1)/2 - 6, x0 + 24, (y0+y1)/2 + 6, color), calls)
 
     def test_globe_zoom_reaches_1200x_and_uses_home_osd_panel(self):
@@ -1627,13 +1627,6 @@ class ReceiverMapLegendTests(unittest.TestCase):
             ))
             tiles.assert_not_called()
 
-    def test_legend_label_names_the_action(self):
-        # A lit chip offers to hide its group; a hidden chip offers to show it.
-        self.assertEqual(ui.receiver_map_legend_label('kiwi', True), 'HIDE KIWI')
-        self.assertEqual(ui.receiver_map_legend_label('fmdx', True), 'HIDE FM-DX')
-        self.assertEqual(ui.receiver_map_legend_label('kiwi', False), 'SHOW KIWI')
-        self.assertEqual(ui.receiver_map_legend_label('fmdx', False), 'SHOW FM-DX')
-
     def _legend_texts(self):
         texts = []
         with patch.object(ui, 'draw_receiver_map_satellite', return_value=False), \
@@ -1662,7 +1655,7 @@ class ReceiverMapLegendTests(unittest.TestCase):
         self.assertIn('OPENWEBRX', texts)
         self.assertIn('LAN', texts)
         self.assertIn('FM-DX', texts)
-        ui.receiver_map_toggle_group('kiwi')
+        ui.receiver_map_select_group('fmdx')
         texts = self._legend_texts()
         self.assertIn('KIWI', texts)
 
@@ -1691,7 +1684,7 @@ class ReceiverMapLegendTests(unittest.TestCase):
     def test_legend_rows_keep_the_receiver_category_font_size(self):
         sizes = [
             size for text, size in self._legend_text_sizes()
-            if any(text in lines for lines in ui.RECEIVER_MAP_LEGEND_TEXT_LINES.values())
+            if text in ui.RECEIVER_MAP_GROUP_LABELS.values()
         ]
         self.assertTrue(sizes)
         self.assertTrue(all(size == ui.RECEIVER_LIST_THEME.label_size for size in sizes))
@@ -1763,15 +1756,10 @@ class ReceiverMapLegendTests(unittest.TestCase):
         self.assertEqual(ui.receiver_map_dot_pixels(999999), ui.GLOBE_DOT_MAX_PIXELS)
 
     def test_render_uses_scale_derived_dot_size(self):
-        expected = sorted(
-            tuple(ui.RECEIVER_MAP_GROUP_COLORS[group])
-            for group in ('kiwi', 'openwebrx', 'local', 'fmdx')
-        )
-        for scale in (0.55, ui.GLOBE_DEFAULT_SCALE, 12.0, 20.5, 68.8):
-            drawn = self._draw_dots(scale)
-            self.assertEqual(sorted(color for color, _size in drawn), expected)
-            expected_size = ui.receiver_map_dot_pixels(scale)
-            self.assertTrue(all(actual == expected_size for _color, actual in drawn), scale)
+        for group, color in ui.RECEIVER_MAP_GROUP_COLORS.items():
+            ui.receiver_map_select_group(group)
+            for scale in (0.55, ui.GLOBE_DEFAULT_SCALE, 12.0, 20.5, 68.8):
+                self.assertEqual(self._draw_dots(scale), [(color, ui.receiver_map_dot_pixels(scale))])
 
     COASTLINE_COLOR = (94, 204, 188, 182)
 
@@ -1812,12 +1800,17 @@ class ReceiverMapLegendTests(unittest.TestCase):
             self.assertNotIn((160, 190, 180, 140),
                              self._polyline_colors('satellite_only', interactive=moving))
 
-    def test_legend_toggle_hides_and_shows_a_group(self):
-        self.assertTrue(ui.receiver_map_group_visible('fmdx'))
-        self.assertFalse(ui.receiver_map_toggle_group('fmdx'))
-        self.assertFalse(ui.receiver_map_group_visible('fmdx'))
-        self.assertTrue(ui.receiver_map_toggle_group('fmdx'))
-        self.assertTrue(ui.receiver_map_group_visible('fmdx'))
+    def test_legend_is_exclusive_and_defaults_to_kiwi(self):
+        def visible_groups():
+            return [group for group in ui.RECEIVER_MAP_GROUP_ORDER if ui.receiver_map_group_visible(group)]
+
+        self.assertEqual(visible_groups(), ['kiwi'])
+        for group in ('openwebrx', 'local', 'fmdx', 'fmdx'):
+            ui.receiver_map_select_group(group)
+            self.assertEqual(visible_groups(), [group])
+        self.assertEqual([group for group, *_ in ui.receiver_map_legend_entries([])], ['kiwi', 'fmdx'])
+        ui.receiver_map_reset_groups()
+        self.assertEqual(visible_groups(), ['kiwi'])
 
     def test_legend_chips_are_hit_testable_and_do_not_overlap(self):
         receivers = self.receivers()
@@ -1850,9 +1843,10 @@ class ReceiverMapLegendTests(unittest.TestCase):
 
         with patch.object(ui, 'radiogarden_project', side_effect=project):
             fmdx_x = 100.0 + 3.0 * 1000.0
+            ui.receiver_map_select_group('fmdx')
             self.assertIsNotNone(ui.receiver_map_station_at(
                 fmdx_x, 120, receivers, 0.0, 0.0, ui.PICKER_MAP_BOX, 1.0))
-            ui.receiver_map_toggle_group('fmdx')
+            ui.receiver_map_select_group('kiwi')
             self.assertIsNone(ui.receiver_map_station_at(
                 fmdx_x, 120, receivers, 0.0, 0.0, ui.PICKER_MAP_BOX, 1.0))
             # The focus candidate also skips the hidden FM-DX receiver.
@@ -1862,7 +1856,7 @@ class ReceiverMapLegendTests(unittest.TestCase):
             )
 
     def test_each_visible_receiver_draws_exactly_one_dot(self):
-        receivers = self.receivers()
+        receivers = self.receivers() + [dict(self.receivers()[0], server='http://e.kiwi:8073')]
         drawn = []
 
         def record_points(points, color, size):
@@ -1884,18 +1878,12 @@ class ReceiverMapLegendTests(unittest.TestCase):
                 None, receivers, 0.0, 0.0, 1.0, '', None, 'idle', {},
                 map_view='satellite_only',
             )
-        # One point per receiver -- every marker shares the same current size.
-        self.assertEqual(sum(count for count, _size in drawn), len(receivers))
-        expected_size = ui.receiver_map_dot_pixels(1.0)
-        self.assertTrue(all(size == expected_size for _count, size in drawn))
-        # Each legend group has its own colour, so they batch into four calls.
-        self.assertEqual(len(drawn), 4)
+        # Only the two visible Kiwi receivers are batched into the same draw call.
+        self.assertEqual(drawn, [(2, ui.receiver_map_dot_pixels(1.0))])
 
     def test_hidden_group_removes_its_dots_from_the_draw(self):
         receivers = self.receivers()
-        ui.receiver_map_toggle_group('kiwi')
-        ui.receiver_map_toggle_group('openwebrx')
-        ui.receiver_map_toggle_group('local')
+        ui.receiver_map_select_group('fmdx')
         drawn = []
         with patch.object(ui, 'draw_receiver_map_satellite', return_value=False), \
              patch.object(ui, 'draw_logical_rect'), patch.object(ui, 'draw_logical_line'), \
