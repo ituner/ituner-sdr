@@ -32,6 +32,13 @@ class Quadrature:
         else:
             self.partial = 0
             return 0
+        if self.edges_per_step == 2:
+            # Count only at the two stable detents. Starting or resyncing
+            # between detents must not shift the position of future steps.
+            if state not in (0, 3):
+                return 0
+            partial, self.partial = self.partial, 0
+            return partial // 2 if abs(partial) == 2 else 0
         if abs(self.partial) >= self.edges_per_step:
             step = 1 if self.partial > 0 else -1
             self.partial -= step * self.edges_per_step

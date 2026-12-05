@@ -35,7 +35,9 @@ class PersistenceTests(unittest.TestCase):
             disk=sqlite3.connect(str(Path(tmp)/'coverage.sqlite3'))
             self.assertEqual(disk.execute('SELECT count(*) FROM positions').fetchone()[0],2);disk.close()
             c.add([sample(now+10)]);c.close() # A normal stop persists its pending batch.
-            again=ReceptionCoverage(tmp);again.tick(SITE,now=now+11)
+            again=ReceptionCoverage(tmp)
+            again.snapshot()
+            again.tick(SITE,now=now+11)
             self.assertEqual(again.snapshot()['meta']['retained_positions'],3)
             self.assertEqual(sum(s['positions'] for s in again.maximum_snapshot()['footprint']['sectors']),3)
             again.close()

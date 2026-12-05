@@ -15,6 +15,9 @@ import queue
 import threading
 import time
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+from receiver_retry import ReceiverRateLimitError, ReceiverRetry, retry_after_seconds
 
 
 GIBS_TILE_URL = (
@@ -155,7 +158,9 @@ class GlobeTileFetcher:
         self._tiles = OrderedDict()
         self._pending = set()
         self._wanted = set()
-        self._retry_at = {}
+        self._unavailable = set()
+        self._retry_at = 0.0
+        self._retry = ReceiverRetry()
         for index in range(max(1, int(workers))):
             threading.Thread(target=self._worker, name=f"globe-tile-{index}",
                              daemon=True).start()
@@ -164,8 +169,10 @@ class GlobeTileFetcher:
         now = time.monotonic()
         with self._lock:
             self._wanted = set(keys)
+            if self._retry_at > now:
+                return
             for key in keys:
-                if key in self._tiles or key in self._pending or self._retry_at.get(key, 0.0) > now:
+                if key in self._tiles or key in self._pending or key in self._unavailable:
                     continue
                 try:
                     self._queue.put_nowait(key)
@@ -225,22 +232,30 @@ class GlobeTileFetcher:
         while True:
             key = self._queue.get()
             with self._lock:
-                wanted = key in self._wanted
+                wanted = key in self._wanted and self._retry_at <= time.monotonic()
             if not wanted:
                 with self._lock:
                     self._pending.discard(key)
                 continue
             try:
                 data = self._load_tile(key)
-            except Exception:
-                # A malformed response must not kill the background worker.
+            except Exception as error:
+                code = error.code if isinstance(error, HTTPError) else None
                 with self._lock:
-                    self._retry_at[key] = time.monotonic() + 20.0
+                    if code in (401, 403):
+                        self._retry_at = float("inf")
+                    elif code == 404:
+                        # This tile can be missing without a provider outage.
+                        self._unavailable.add(key)
+                    else:
+                        if code == 429:
+                            error = ReceiverRateLimitError(retry_after_seconds(error.headers.get("Retry-After")))
+                        self._retry_at = max(self._retry_at, time.monotonic() + self._retry.delay(error))
                     self._pending.discard(key)
                 continue
             with self._lock:
                 self._pending.discard(key)
-                self._retry_at.pop(key, None)
+                self._retry.received(max_gap=120)
                 if key not in self._wanted:
                     continue
                 self._tiles[key] = data

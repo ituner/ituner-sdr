@@ -134,8 +134,9 @@ class DisplayWaterfallTests(unittest.TestCase):
              patch.object(ui,'draw_sidebar_header'), patch.object(ui,'draw_display_control'), \
              patch.object(ui,'draw_lcd_drawer_heading'), patch.object(ui,'draw_display_slider_section') as sliders:
             ui.draw_display_setup_panel(None,105,195,2,True,'kiwi',True,waterfall_auto=True)
-        self.assertTrue(all(not c.args[-1] for c in sliders.call_args_list))
-        self.assertEqual([c.args[-2] for c in sliders.call_args_list],['AUTO 105','AUTO 195'])
+        level_calls = [call for call in sliders.call_args_list if call.args[2] in ('FLOOR', 'CEILING')]
+        self.assertEqual([call.args[-2] for call in level_calls], ['AUTO 105', 'AUTO 195'])
+        self.assertTrue(all(not call.args[-1] for call in level_calls))
         self.assertIn('display_readonly',ui.TOOLBOX_CONTINUOUS_GESTURES)
 
     def test_spectrum_auto_is_independent_of_waterfall_manual(self):

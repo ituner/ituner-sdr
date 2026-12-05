@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 import numpy as np
+from receiver_retry import ReceiverBusyError, ReceiverRetry
 
 WIDTH, HEIGHT, FPS = 1024, 240, 20
 RATE, FFT, HOP = 12000, 4096, 600
@@ -116,9 +117,12 @@ class KiwiWaterfall:
 
     def run(self):
         s=self.session;k=s.kiwi
+        retry = ReceiverRetry()
         while not self.stop_event.is_set():
             ws=None
+            error=None
             try:
+                retry.opening()
                 ws=k.KiwiWebSocket.connect(s.config['server'],'W/F',timeout=5,session_timestamp=self.timestamp)
                 self.ws=ws
                 k.send_kiwi_setup(ws,'kiwi',s.user+'-CW')
@@ -149,7 +153,9 @@ class KiwiWaterfall:
                     message=ws.recv()
                     if message[:3]==b'MSG':
                         p=k.parse_msg_params(message)
-                        if 'too_busy' in p or ('badp' in p and p['badp']!='0'):raise RuntimeError('No Kiwi waterfall slot available')
+                        k.raise_for_kiwi_server_message(p)
+                        if 'badp' in p and p['badp']!='0':
+                            raise ReceiverBusyError('No Kiwi waterfall slot available')
                         if 'badp' in p:auth=True
                         if 'rx_chan' in p:channel=int(p['rx_chan'])
                         if 'wf_chans' in p:wf_channels=int(p['wf_chans'])
@@ -162,15 +168,20 @@ class KiwiWaterfall:
                             k.send_wf_setup(ws,center,zoom,4);configured=True;configured_view=view
                     elif configured and hardware is not False and message[:3]==b'W/F':
                         row=kiwi_row(message,view[0]*1000,bandwidth,offset_hz,view[1])
-                        if row is not None:s.waterfall.receive(row,(low,high));last=now
+                        if row is not None:
+                            s.waterfall.receive(row,(low,high))
+                            last=now
+                            retry.received(now)
             except Exception as exc:
+                error=exc
                 s.waterfall.unavailable(str(exc)[:100])
             finally:
                 self.ws=None
                 if ws:
                     try:ws.send_close()
                     except OSError:pass
-            if self.stop_event.wait(30):break
+            if not retry.wait(s.config['server'], error, self.stop_event, minimum_delay=60):
+                break
 
 
 class WaterfallTexture:

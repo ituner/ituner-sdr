@@ -4,9 +4,9 @@ import threading
 import time
 from urllib.parse import unquote
 
-# Occupancy is informational; refresh more slowly than the official 2.5 s UI.
-INTERVAL = 5.0
-MAX_AGE = 15.0
+# Occupancy is informational. Keep one slow poll per active receiver.
+INTERVAL = 30.0
+MAX_AGE = 90.0
 
 
 class OccupancyCache:

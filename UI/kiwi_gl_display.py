@@ -243,6 +243,7 @@ from boot_ready import mark_boot_ready
 from app_update import UpdateController, register_runtime
 import app_update_ui
 import kiwi_live_display_fb as kiwi
+from receiver_retry import ReceiverAccessError, ReceiverBusyError, ReceiverRateLimitError, ReceiverRetry, ReceiverTimeLimitError
 import openwebrx_client as owrx
 import openwebrx_directory
 import fmdx
@@ -545,20 +546,6 @@ def audio_jitter_packet_limits(rate):
 SDR_AUDIO_JITTER_STABLE_SECONDS = 15.0
 SDR_AUDIO_JITTER_DECAY_INTERVAL_SECONDS = 6.0
 SDR_AUDIO_JITTER_STABLE_GAP_SECONDS = 0.50
-# Shared receiver recovery cadence. It is deliberately brisk while a Kiwi is
-# rebooting, courteous during a longer outage, and remains alive forever.
-RECONNECT_FAST_DELAYS_SECONDS = (5.0, 10.0)
-RECONNECT_POLL_SECONDS = 30.0
-RECONNECT_POLL_WINDOW_SECONDS = 5.0 * 60.0
-RECONNECT_LONG_POLL_SECONDS = 120.0
-# The interactive Home receiver gets a much tighter retry cadence than the
-# background WSPR monitor: quick recovery after a local Wi-Fi hiccup, then a
-# calm forever poll that never hammers a receiver.
-MAIN_RECONNECT_INITIAL_ATTEMPTS = 3
-MAIN_RECONNECT_MID_ATTEMPTS = 15
-MAIN_RECONNECT_INITIAL_SECONDS = 1.0
-MAIN_RECONNECT_MID_SECONDS = 5.0
-MAIN_RECONNECT_STEADY_SECONDS = 10.0
 # Kiwi raw SND normally contains 512 PCM frames. WebSocket framing is allowed
 # to split or combine those frames, so playback must clock fixed-size PCM
 # quanta rather than treating a transport-message length as an audio format.
@@ -576,10 +563,9 @@ SDR_AUDIO_COMFORT_NOISE_MAX_PACKETS = 3
 # away. Any touch on the radio counts as activity because drawers deliberately
 # leave the waterfall live behind them.
 LCD_DRAWER_IDLE_CLOSE_SECONDS = 5.0 * 60.0
-# Match the Kiwi browser protocol cadence. A few public receivers close a
-# listener at roughly 10--12 seconds unless they receive this once-per-second
-# command; a coarser interval was not enough for their dual-VFO sessions.
-KIWI_SND_KEEPALIVE_SECONDS = 1.0
+# Ordinary listeners send a keepalive every five seconds. The paired Dual
+# VFO audio path retains its faster cadence for receivers that need it.
+KIWI_SND_KEEPALIVE_SECONDS = 5.0
 # Touch may generate far more events than a public Kiwi receiver can use.
 # The stream workers coalesce those events and transmit only the current
 # position at this cadence. Twenty-five updates/sec is visually continuous at
@@ -3760,6 +3746,7 @@ def receiver_source_group(station):
 FMDX_RECEIVERS = fmdx.load_cached_directory(FMDX_DIRECTORY_CACHE)
 FMDX_LEARNED_STATIONS = fmdx.load_station_cache(FMDX_STATION_CACHE)
 FMDX_STATION_CACHE_LOCK = threading.Lock()
+FMDX_PRESET_REFRESH = {}
 
 
 def build_receiver_catalog(kiwi_rows=None, openwebrx_rows=None, fmdx_receivers=None):
@@ -4498,28 +4485,6 @@ def waterfall_tap_frequency_khz(x, view_center_khz, span_khz, canvas_width=None)
     return float(view_center_khz) + (clamp(float(x), 0.0, width) / width - 0.5) * float(span_khz)
 
 
-def receiver_retry_delay(failure_count, outage_started_at, now=None):
-    """Return a bounded, indefinitely persistent Kiwi reconnect interval."""
-    now = time.monotonic() if now is None else float(now)
-    outage_started_at = now if outage_started_at is None else float(outage_started_at)
-    failure_count = max(1, int(failure_count))
-    if failure_count <= len(RECONNECT_FAST_DELAYS_SECONDS):
-        return RECONNECT_FAST_DELAYS_SECONDS[failure_count - 1]
-    if now - outage_started_at < RECONNECT_POLL_WINDOW_SECONDS:
-        return RECONNECT_POLL_SECONDS
-    return RECONNECT_LONG_POLL_SECONDS
-
-
-def main_receiver_retry_delay(failure_count):
-    """Return the fixed, operator-visible Home receiver retry cadence."""
-    failure_count = max(1, int(failure_count))
-    if failure_count <= MAIN_RECONNECT_INITIAL_ATTEMPTS:
-        return MAIN_RECONNECT_INITIAL_SECONDS
-    if failure_count <= MAIN_RECONNECT_MID_ATTEMPTS:
-        return MAIN_RECONNECT_MID_SECONDS
-    return MAIN_RECONNECT_STEADY_SECONDS
-
-
 def wait_for_audio_retry(stop_event, state, server_generation, delay=None):
     """Yield back to the audio owner promptly when a receiver is changed."""
     deadline = None if delay is None else time.monotonic() + delay
@@ -5234,6 +5199,18 @@ class SharedState:
                 return None
             return self.kiwi_session_timestamp
 
+    def retire_kiwi_pair(self, generation):
+        """Invalidate the waterfall half when the audio owner disconnects."""
+        with self.lock:
+            if generation != self.server_generation or self.stream_paused:
+                return False
+            self.connection_streams = {"audio": False, "waterfall": False}
+            self.kiwi_session_timestamp = next_kiwi_session_timestamp()
+            waterfall = self.transport_sockets.pop("waterfall", None)
+        if waterfall:
+            abort_kiwi_transport(waterfall)
+        return True
+
     def set_view(self, freq_khz=None, zoom=None, waterfall_center_khz=None):
         with self.lock:
             self.smart_seek.close()
@@ -5628,11 +5605,12 @@ class SharedState:
             abort_kiwi_transport(transport)
         return result
 
-    def register_transport_socket(self, generation, stream, ws):
+    def register_transport_socket(self, generation, stream, ws, *, session_timestamp=None):
         """Publish a live socket for an immediate Pause teardown."""
         abort = False
         with self.lock:
-            if generation != self.server_generation or self.stream_paused:
+            if (generation != self.server_generation or self.stream_paused
+                    or (session_timestamp is not None and session_timestamp != self.kiwi_session_timestamp)):
                 abort = True
             else:
                 self.transport_sockets[stream] = ws
@@ -5674,10 +5652,10 @@ class SharedState:
             self.connection_streams[stream] = True
             self.connection_stream_failures[stream] = 0
             self.connection_failures = 0
-            self.connection_retry_at = 0.0
             if self.connection_status == "server_timeout" and time.monotonic() < self.connection_timeout_until:
                 return False
             if not was_ready:
+                self.connection_retry_at = 0.0
                 self.connection_status = "connected"
                 self.connection_status_until = time.monotonic() + 2.6
                 return True
@@ -5706,7 +5684,7 @@ class SharedState:
                 return False
             self.connection_streams[stream] = False
             self.connection_stream_failures[stream] = self.connection_stream_failures.get(stream, 0) + 1
-            if self.connection_status == "access_blocked":
+            if self.connection_status in ("access_blocked", "daily_limit"):
                 return True
             if self.connection_status == "server_timeout" and time.monotonic() < self.connection_timeout_until:
                 return True
@@ -5726,28 +5704,40 @@ class SharedState:
             self.connection_status_until = 0.0
             return True
 
-    def connection_access_denied(self, generation):
+    def connection_access_denied(self, generation, *, daily_limit=False):
         """Hold a receiver-owner policy failure until the operator switches."""
         with self.lock:
             if generation != self.server_generation:
                 return False
             self.connection_announce = True
             self.connection_streams = {"audio": False, "waterfall": False}
-            self.connection_status = "access_blocked"
+            self.connection_status = "daily_limit" if daily_limit else "access_blocked"
             self.connection_status_until = 0.0
             self.connection_retry_at = 0.0
-            return True
+            transports = tuple(self.transport_sockets.values())
+            self.transport_sockets.clear()
+        for transport in transports:
+            abort_kiwi_transport(transport)
+        return True
 
     def connection_access_denied_snapshot(self, generation):
         with self.lock:
-            return generation == self.server_generation and self.connection_status == "access_blocked"
+            return (generation == self.server_generation
+                    and self.connection_status in ("access_blocked", "daily_limit"))
 
-    def connection_retry_scheduled(self, generation, stream, delay_seconds):
+    def connection_retry_scheduled(self, generation, stream, delay_seconds, error=None):
         """Expose the already-scheduled worker retry as a live UI countdown."""
         with self.lock:
             if generation != self.server_generation or self.stream_paused:
                 return
             self.connection_retry_at = time.monotonic() + max(0.0, float(delay_seconds))
+            if stream == "audio" or not self.connection_streams["audio"]:
+                if isinstance(error, ReceiverRateLimitError):
+                    self.connection_status = "rate_limited"
+                elif isinstance(error, ReceiverBusyError):
+                    self.connection_status = "receiver_busy"
+            else:
+                self.connection_status = "audio_wf_retry"
 
     def connection_retry_snapshot(self):
         with self.lock:
@@ -5769,8 +5759,7 @@ class SharedState:
             self.connection_announce = True
             self.connection_status = "server_timeout"
             self.connection_timeout_seconds = timeout_seconds
-            # The reconnect worker waits two seconds. Retain this OSD long
-            # enough to be readable even when the next SND setup is fast.
+            # Keep the declared idle time readable during the transition.
             self.connection_timeout_until = time.monotonic() + 5.0
             self.connection_status_until = self.connection_timeout_until
             return True
@@ -7797,7 +7786,7 @@ class WSPRDecodeWorker:
                 process.communicate()
             WSPR_DECODE_SEMAPHORE.release()
 
-    def _capture_cycle(self, ws, frequency_khz, configured=False):
+    def _capture_cycle(self, ws, frequency_khz, configured=False, retry=None):
         """Collect exactly one UTC two-minute audio interval from the Kiwi."""
         now_epoch = time.time()
         cycle_start = (math.floor(now_epoch / WSPR_DECODE_CYCLE_SECONDS) + 1) * WSPR_DECODE_CYCLE_SECONDS
@@ -7858,14 +7847,15 @@ class WSPRDecodeWorker:
             if not (flags & kiwi.SND_FLAG_LITTLE_ENDIAN):
                 pcm = kiwi.swap_s16_bytes(pcm)
             last_audio_at = time.monotonic()
+            if retry:
+                retry.received(last_audio_at)
             if wall_now >= cycle_start:
                 audio.extend(pcm)
                 self.session._set_decode_state("CAPTURE", cycle_start=cycle_start, audio_seconds=len(audio) / (2 * WSPR_DECODE_SAMPLE_RATE))
         return cycle_start, bytes(audio), configured
 
     def _run(self):
-        audio_failures = 0
-        outage_started_at = None
+        retry = ReceiverRetry()
         while not self.stop_event.is_set() and not self.session.stop_event.is_set():
             ws = None
             try:
@@ -7874,6 +7864,7 @@ class WSPRDecodeWorker:
                 if not server or frequency_khz <= 0:
                     raise RuntimeError("receiver not configured")
                 self.session._set_decode_state("CONNECTING")
+                retry.opening()
                 try:
                     ws = kiwi.KiwiWebSocket.connect(
                         server, "SND", timeout=7.0,
@@ -7891,14 +7882,12 @@ class WSPRDecodeWorker:
                 # live makes local Kiwi lose the pairing and produces the
                 # periodic all-card dropouts we observed.
                 while not self.stop_event.is_set() and not self.session.stop_event.is_set():
-                    cycle_start, pcm, configured = self._capture_cycle(ws, frequency_khz, configured)
+                    cycle_start, pcm, configured = self._capture_cycle(ws, frequency_khz, configured, retry)
                     if self.stop_event.is_set() or self.session.stop_event.is_set():
                         break
                     minimum = WSPR_DECODE_MIN_AUDIO_SECONDS * WSPR_DECODE_SAMPLE_RATE * 2
                     if len(pcm) < minimum:
                         raise RuntimeError(f"short capture {len(pcm) / (2 * WSPR_DECODE_SAMPLE_RATE):.0f}s")
-                    audio_failures = 0
-                    outage_started_at = None
                     with tempfile.TemporaryDirectory(prefix=f"ituner-wspr-{self.session.key}-") as temp_dir:
                         wav_path = Path(temp_dir) / f"{time.strftime('%y%m%d_%H%M', time.gmtime(cycle_start))}.wav"
                         with wave.open(str(wav_path), "wb") as wav:
@@ -7913,8 +7902,9 @@ class WSPRDecodeWorker:
             except Exception as exc:
                 if not self.stop_event.is_set() and not self.session.stop_event.is_set():
                     message = str(exc)
-                    audio_failures += 1
-                    outage_started_at = outage_started_at or time.monotonic()
+                    if ws:
+                        ws.send_close()
+                        ws = None
                     # W/F capacity/retry is intentionally invisible, but a
                     # missing decoder SND stream means this card has a real
                     # gap in its WSPR audio timeline. Leave a thin red row so
@@ -7922,15 +7912,18 @@ class WSPRDecodeWorker:
                     if any(token in message.lower() for token in ("audio data timeout", "socket closed", "short capture")):
                         self.session.mark_audio_gap()
                     self.session._set_decode_state("ERROR", detail=message[:52])
-                    self.session._log_decode("wspr_decode_error", error=message[:120], failure_count=audio_failures)
-                    explicit_refusal = "refused" in message.lower() or "badp=" in message.lower()
-                    if explicit_refusal and audio_failures >= WSPR_WF_SLOT_REFUSAL_MAX_ATTEMPTS:
+                    self.session._log_decode("wspr_decode_error", error=message[:120], failure_count=retry.failures + 1)
+                    explicit_refusal = isinstance(exc, ReceiverBusyError) or "refused" in message.lower()
+                    if isinstance(exc, ReceiverAccessError):
+                        self.session._stand_down_decoder(message)
+                        break
+                    if explicit_refusal and retry.failures + 1 >= WSPR_WF_SLOT_REFUSAL_MAX_ATTEMPTS:
                         detail = "receiver has no free audio slot" if "refused" in message.lower() else "decoder audio refused"
                         self.session._stand_down_decoder(detail)
                         break
-                    retry_seconds = receiver_retry_delay(audio_failures, outage_started_at)
-                    self.session._set_decode_state("RETRY", detail=f"Retry in {retry_seconds:.0f}s: {message}")
-                    if self.stop_event.wait(retry_seconds):
+                    if not retry.wait(server, exc, self.stop_event, cancelled=self.session.stop_event.is_set,
+                                      on_wait=lambda delay: self.session._set_decode_state(
+                                          "RETRY", detail=f"Retry in {delay:.0f}s: {message}")):
                         break
             finally:
                 if ws:
@@ -8210,7 +8203,7 @@ class WSPRMonitorSession:
                 pass
 
     def _run(self):
-        outage_started_at = None
+        retry = ReceiverRetry()
         while not self.stop_event.is_set():
             ws = None
             try:
@@ -8233,6 +8226,7 @@ class WSPRMonitorSession:
                 if not audio_ready:
                     raise RuntimeError("decoder audio not ready")
                 self._report("CONNECTING", "Opening W/F stream")
+                retry.opening()
                 try:
                     ws = kiwi.KiwiWebSocket.connect(
                         server, "W/F", timeout=7.0,
@@ -8249,8 +8243,8 @@ class WSPRMonitorSession:
                 while not self.stop_event.is_set():
                     if time.monotonic() - startup_at > 10.0 and not configured:
                         raise RuntimeError("W/F startup timeout")
-                    now_second = int(time.time())
-                    if configured and now_second != last_keepalive:
+                    now_second = time.monotonic()
+                    if configured and now_second - last_keepalive >= KIWI_SND_KEEPALIVE_SECONDS:
                         ws.send_text("SET keepalive")
                         last_keepalive = now_second
                     try:
@@ -8265,6 +8259,9 @@ class WSPRMonitorSession:
                         continue
                     if message[:3] == b"MSG":
                         params = kiwi.parse_msg_params(message)
+                        if params.get("badp") == "5" or (params.get("too_busy") not in (None, "0")):
+                            raise ReceiverBusyError("receiver has no free W/F slot")
+                        kiwi.raise_for_kiwi_server_message(params)
                         if "badp" in params:
                             if str(params["badp"]) != "0":
                                 if str(params["badp"]) == "5":
@@ -8289,9 +8286,9 @@ class WSPRMonitorSession:
                     if not samples:
                         continue
                     frame_at = time.monotonic()
+                    retry.received(frame_at)
                     if self.snapshot()["status"] != "LIVE":
                         self._live()
-                        outage_started_at = None
                     self._enqueue(wspr_monitor_line(samples, mapper, leveler))
                     ordered = sorted(samples)
                     level = float(ordered[min(len(ordered) - 1, int(len(ordered) * 0.92))] - 268)
@@ -8300,14 +8297,15 @@ class WSPRMonitorSession:
                         self.last_frame_at = frame_at
                         self.history.append((self.last_frame_at, level))
             except Exception as exc:
+                if ws:
+                    ws.send_close()
+                    ws = None
                 message = str(exc).replace("\n", " ")
                 no_wf_slot = "no free w/f slot" in message.lower()
                 if "startup timeout" in message:
                     message = "Receiver accepted W/F but sent no frames"
-                outage_started_at = outage_started_at or time.monotonic()
                 with self.lock:
                     self.failure_count = min(6, self.failure_count + 1)
-                    failures = self.failure_count
                     if no_wf_slot:
                         self.wf_slot_refusals += 1
                     slot_refusals = self.wf_slot_refusals
@@ -8322,9 +8320,11 @@ class WSPRMonitorSession:
                     self._report("NO W/F", f"{fallback_reason}; audio fallback")
                     self._start_audio_fallback()
                     break
-                self._report("RETRY", "Receiver has no free W/F slot" if no_wf_slot else message)
-                retry_seconds = receiver_retry_delay(failures, outage_started_at)
-                if self.stop_event.wait(retry_seconds):
+                if isinstance(exc, ReceiverAccessError):
+                    self._report("BLOCKED", message)
+                    return
+                if not retry.wait(server, exc, self.stop_event,
+                                  on_wait=lambda delay: self._report("RETRY", f"{message} · {delay:.0f}s")):
                     break
             finally:
                 if ws:
@@ -19526,7 +19526,10 @@ def draw_connection_annunciator(text_cache, status, timeout_seconds=None, retry_
         "waterfall_audio_retry": "WF OK · AUDIO RETRY",
         "no_waterfall": "NO WATERFALL AVAILABLE",
         "failed": "CONNECTION FAILED",
-        "access_blocked": "RECEIVER DOES NOT ALLOW APP ACCESS",
+        "access_blocked": "RECEIVER DENIED ACCESS",
+        "daily_limit": "DAILY LISTENING LIMIT",
+        "receiver_busy": "RECEIVER BUSY",
+        "rate_limited": "SERVER RATE LIMIT",
         "paused": "STREAM PAUSED",
     }
     colors = {
@@ -19539,24 +19542,32 @@ def draw_connection_annunciator(text_cache, status, timeout_seconds=None, retry_
         "no_waterfall": (255, 184, 105, 255),
         "failed": (246, 144, 100, 255),
         "access_blocked": (246, 144, 100, 255),
+        "daily_limit": (246, 144, 100, 255),
+        "receiver_busy": (255, 184, 105, 255),
+        "rate_limited": (255, 184, 105, 255),
         "paused": (105, 211, 244, 255),
     }
     label = labels.get(status)
     if not label:
         return
-    color_role = ("danger_border" if status in ("failed", "access_blocked") else
-                  "waiting" if status in ("server_timeout", "no_waterfall") else
+    color_role = ("danger_border" if status in ("failed", "access_blocked", "daily_limit") else
+                  "waiting" if status in ("server_timeout", "no_waterfall", "receiver_busy", "rate_limited") else
                   "focus" if status == "paused" else "ready")
     color = themed_instrument_color(color_role, colors[status])
     if status == "server_timeout" and timeout_seconds:
         label = f"SERVER LIMIT {int(timeout_seconds)} S · RECONNECTING"
-    elif retry_seconds is not None and status in ("retrying", "no_waterfall", "waterfall_audio_retry", "audio_wf_retry"):
-        label = f"{label} · {int(retry_seconds)} S"
+    elif retry_seconds is not None and status in (
+        "retrying", "no_waterfall", "waterfall_audio_retry", "audio_wf_retry", "receiver_busy", "rate_limited",
+    ):
+        seconds = int(retry_seconds)
+        hours, minutes = divmod(math.ceil(seconds / 60), 60)
+        countdown = f"{seconds} S" if seconds < 60 else (f"{hours} H {minutes:02d} M" if hours else f"{minutes} M")
+        label = f"{label} · {countdown}"
     # Keep a dedicated slot at the right for the adjacent Play/Pause icon.
     # The old top/bottom rules made this read like two extra UI lines; the
     # single calm dark lane is more legible at a distance.
     x0, y0, x1, y1 = 454, 132, 864, 176
-    alert = status in ("failed", "access_blocked", "no_waterfall", "server_timeout", "paused")
+    alert = status in ("failed", "access_blocked", "daily_limit", "no_waterfall", "server_timeout", "paused")
     draw_logical_rect(
         x0, y0, x1, y1,
         themed_overlay_color("section_surface", (4, 17, 13, 228)) if not alert
@@ -23038,7 +23049,7 @@ def update_openwebrx_scope(state, samples, floor, ceiling):
     return True
 
 
-def openwebrx_live_worker(args, stop_event, state, line_queue):
+def openwebrx_live_worker(args, stop_event, state, line_queue, retry=None):
     """Adapt one OpenWebRX socket into the normal Home audio and waterfall."""
     player = session = None
     generation = None
@@ -23110,6 +23121,8 @@ def openwebrx_live_worker(args, stop_event, state, line_queue):
                         flush=True,
                     )
             elif event.kind == "audio" and event.audio:
+                if retry:
+                    retry.received()
                 state.connection_ready(server_generation, "audio")
                 muted = bool(audio_controls.get("mute", False))
                 player.submit(bytes(len(event.audio)) if muted else event.audio, silence=muted)
@@ -23161,7 +23174,7 @@ def openwebrx_live_worker(args, stop_event, state, line_queue):
 
 def fmdx_audio_session(
     args, stop_event, state, server, server_generation, line_queue=None,
-    transcript_queue=None, callsign_queue=None,
+    transcript_queue=None, callsign_queue=None, retry=None,
 ):
     """Run one typed FM-DX control/audio session until the receiver changes."""
     control = audio = decoder = player = None
@@ -23174,13 +23187,24 @@ def fmdx_audio_session(
     audio_args.audio_rate = fmdx.AUDIO_SAMPLE_RATE
 
     def load_presets():
+        with FMDX_STATION_CACHE_LOCK:
+            next_at, presets = FMDX_PRESET_REFRESH.get(server, (0, ()))
+            now = time.monotonic()
+            fetch = now >= next_at
+            if fetch:
+                FMDX_PRESET_REFRESH[server] = (now + 3600, presets)
         try:
-            presets = fmdx.fetch_station_presets(server)
+            if fetch:
+                presets = fmdx.fetch_station_presets(server)
+                with FMDX_STATION_CACHE_LOCK:
+                    FMDX_PRESET_REFRESH[server] = (now + 3600, presets)
         except (OSError, ValueError, TypeError):
-            presets = ()
+            pass
         put_latest(preset_queue, presets)
 
     def on_pcm(pcm):
+        if retry:
+            retry.received()
         if publish_fmdx_pcm(
             pcm, args, state, server_generation, player, analyzer, line_queue,
             transcript_queue=transcript_queue, callsign_queue=callsign_queue,
@@ -23377,9 +23401,8 @@ def snd_meter_worker(
     hf_loader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hf-enhance-load")
     hf_load_future = None
     hf_load_model = None
-    retry_failures = 0
-    retry_outage_started_at = None
-    retry_server_generation = None
+    retry = ReceiverRetry()
+    retry_endpoint = None
     audio_sink_retry_at = 0.0
 
     def ensure_audio_player(desired_channels, server_generation):
@@ -23424,7 +23447,14 @@ def snd_meter_worker(
                 stop_event.wait(0.10)
                 continue
             server, freq_khz, _zoom, _smeter, view_generation, server_generation = state.snapshot()
-            if receiver_worker_protocol(state.receiver_type_snapshot(server_generation)) == "fmdx":
+            if server != retry_endpoint:
+                retry, retry_endpoint = ReceiverRetry(), server
+            if state.connection_access_denied_snapshot(server_generation):
+                wait_for_audio_retry(stop_event, state, server_generation)
+                continue
+            retry.opening()
+            protocol = receiver_worker_protocol(state.receiver_type_snapshot(server_generation))
+            if protocol == "fmdx":
                 stop_audio_player(player)
                 player = None
                 player_channels = None
@@ -23433,7 +23463,7 @@ def snd_meter_worker(
                     args, stop_event, state, server, server_generation,
                     line_queue=waterfall_line_queue,
                     transcript_queue=transcript_queue,
-                    callsign_queue=callsign_queue,
+                    callsign_queue=callsign_queue, retry=retry,
                 )
                 continue
             if owrx.is_openwebrx_endpoint(server):
@@ -23445,12 +23475,8 @@ def snd_meter_worker(
                 player = None
                 player_channels = None
                 player_server_generation = None
-                openwebrx_live_worker(args, stop_event, state, waterfall_line_queue)
+                openwebrx_live_worker(args, stop_event, state, waterfall_line_queue, retry=retry)
                 continue
-            if server_generation != retry_server_generation:
-                retry_server_generation = server_generation
-                retry_failures = 0
-                retry_outage_started_at = None
             state.connection_attempt(server_generation, "audio")
             radio_mode, low_cut, high_cut, radio_generation = state.radio_snapshot()
             desired_channels = kiwi_audio_channels(radio_mode)
@@ -23474,7 +23500,7 @@ def snd_meter_worker(
             if session_timestamp is None:
                 continue
             ws = kiwi.KiwiWebSocket.connect(server, "SND", session_timestamp=session_timestamp)
-            if not state.register_transport_socket(server_generation, "audio", ws):
+            if not state.register_transport_socket(server_generation, "audio", ws, session_timestamp=session_timestamp):
                 ws = None
                 continue
             kiwi.send_kiwi_setup(ws, "kiwi", listener_name or args.user)
@@ -23598,7 +23624,8 @@ def snd_meter_worker(
                 # paired W/F stream too. This was the source of our periodic
                 # all-receiver audio dropouts.
                 now_monotonic = time.monotonic()
-                if configured and now_monotonic - last_keepalive >= KIWI_SND_KEEPALIVE_SECONDS:
+                keepalive_interval = 1.0 if mixer_active else KIWI_SND_KEEPALIVE_SECONDS
+                if configured and now_monotonic - last_keepalive >= keepalive_interval:
                     ws.send_text("SET keepalive")
                     last_keepalive = now_monotonic
                 try:
@@ -23660,10 +23687,7 @@ def snd_meter_worker(
                         seen_audio_generation = audio_generation
                 if message[:3] != b"SND" or len(message) < 10:
                     continue
-                if retry_failures:
-                    print(f"gl SND recovered after {retry_failures} retries", flush=True)
-                    retry_failures = 0
-                    retry_outage_started_at = None
+                retry.received()
                 # This is the first point at which the paired W/F worker may
                 # join: Kiwi has accepted the listener and is transmitting.
                 if state.connection_ready(server_generation, "audio"):
@@ -23794,22 +23818,30 @@ def snd_meter_worker(
                 and current_generation == server_generation
             ):
                 player.suspend_for_reconnect()
+            if not state.retire_kiwi_pair(server_generation):
+                continue
+            if ws:
+                state.unregister_transport_socket("audio", ws)
+                ws.send_close()
+                ws = None
             print(f"gl SND {exc}", flush=True)
-            if isinstance(exc, kiwi.KiwiExternalApiDisabledError):
-                state.connection_access_denied(server_generation)
+            if isinstance(exc, ReceiverAccessError):
+                state.connection_access_denied(server_generation, daily_limit=isinstance(exc, ReceiverTimeLimitError))
                 persist_live_station_health(server, "audio", False)
-                print("gl SND stopped: choose a receiver that permits external app connections", flush=True)
                 wait_for_audio_retry(stop_event, state, server_generation)
                 continue
             if state.connection_failed(server_generation, "audio"):
                 persist_live_station_health(server, "audio", False)
-            retry_failures += 1
-            retry_outage_started_at = retry_outage_started_at or time.monotonic()
-            retry_seconds = main_receiver_retry_delay(retry_failures)
-            state.connection_retry_scheduled(server_generation, "audio", retry_seconds)
-            print(f"gl SND retry in {retry_seconds:.0f}s (failure {retry_failures})", flush=True)
-            if wait_for_audio_retry(stop_event, state, server_generation, retry_seconds):
-                break
+
+            def show_retry(delay):
+                state.connection_retry_scheduled(server_generation, "audio", delay, exc)
+                print(f"gl SND retry in {delay:.0f}s (failure {retry.failures})", flush=True)
+
+            retry.wait(server, exc, stop_event, protocol=protocol,
+                       cancelled=lambda: (state.snapshot()[5] != server_generation
+                                          or state.stream_paused_snapshot()
+                                          or state.external_audio_snapshot()),
+                       on_wait=show_retry)
         finally:
             if ws:
                 state.unregister_transport_socket("audio", ws)
@@ -23824,11 +23856,11 @@ def snd_meter_worker(
 
 
 def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
-    retry_failures = 0
-    retry_outage_started_at = None
-    retry_server_generation = None
+    retry = ReceiverRetry()
+    retry_endpoint = None
     while not stop_event.is_set():
         ws = None
+        session_timestamp = None
         try:
             if state.external_waterfall_snapshot():
                 # The local RTL source publishes compatible rows into this
@@ -23856,10 +23888,8 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
                 if stop_event.wait(0.10):
                     break
                 continue
-            if seen_server_generation != retry_server_generation:
-                retry_server_generation = seen_server_generation
-                retry_failures = 0
-                retry_outage_started_at = None
+            if server != retry_endpoint:
+                retry, retry_endpoint = ReceiverRetry(), server
             # A paired Kiwi W/F stream must join an *active* SND stream, not
             # merely a TCP-connected one. This is also the point at which the
             # web client has received its first real audio packet.
@@ -23873,8 +23903,9 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
             session_timestamp = state.kiwi_session_timestamp_snapshot(seen_server_generation)
             if session_timestamp is None:
                 continue
+            retry.opening()
             ws = kiwi.KiwiWebSocket.connect(server, "W/F", session_timestamp=session_timestamp)
-            if not state.register_transport_socket(seen_server_generation, "waterfall", ws):
+            if not state.register_transport_socket(seen_server_generation, "waterfall", ws, session_timestamp=session_timestamp):
                 ws = None
                 continue
             kiwi.send_kiwi_setup(ws, "kiwi", listener_name or args.user)
@@ -23901,8 +23932,7 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
                     break
                 next_floor, next_ceil, next_speed, next_auto, next_palette, wf_generation = state.waterfall_snapshot()
                 live_tune_interval = 1.0 / state.tune_rate_snapshot()
-                if server_generation != seen_server_generation:
-                    seen_server_generation = server_generation
+                if state.kiwi_session_timestamp_snapshot(seen_server_generation) != session_timestamp:
                     drain_queue(line_queue)
                     break
                 now_monotonic = time.monotonic()
@@ -23954,8 +23984,8 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
 
                 if time.monotonic() - last_frame_at > WATERFALL_STARTUP_TIMEOUT_SECONDS:
                     raise RuntimeError("waterfall startup timeout")
-                now = int(time.time())
-                if now != last_keepalive:
+                now = time.monotonic()
+                if configured and now - last_keepalive >= KIWI_SND_KEEPALIVE_SECONDS:
                     ws.send_text("SET keepalive")
                     last_keepalive = now
                 try:
@@ -23998,10 +24028,7 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
                     continue
                 if message[:3] == b"W/F" and len(message) > 16:
                     last_frame_at = time.monotonic()
-                    if retry_failures:
-                        print(f"gl WF recovered after {retry_failures} retries", flush=True)
-                        retry_failures = 0
-                        retry_outage_started_at = None
+                    retry.received()
                     if state.connection_ready(seen_server_generation, "waterfall"):
                         persist_live_station_health(server, "waterfall", True)
                     if carrier_view is not None:
@@ -24064,23 +24091,26 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
                     if state.snapshot()[5] != seen_server_generation:
                         break
                 continue
+            if state.kiwi_session_timestamp_snapshot(seen_server_generation) != session_timestamp:
+                continue
+            if ws:
+                state.unregister_transport_socket("waterfall", ws)
+                ws.send_close()
+                ws = None
             print(f"gl WF {exc}", flush=True)
-            if isinstance(exc, kiwi.KiwiExternalApiDisabledError):
-                state.connection_access_denied(seen_server_generation)
+            if isinstance(exc, ReceiverAccessError):
+                state.connection_access_denied(seen_server_generation, daily_limit=isinstance(exc, ReceiverTimeLimitError))
                 persist_live_station_health(server, "waterfall", False)
-                while not stop_event.wait(0.25):
-                    if state.snapshot()[5] != seen_server_generation:
-                        break
+                wait_for_audio_retry(stop_event, state, seen_server_generation)
                 continue
             if state.connection_failed(seen_server_generation, "waterfall"):
                 persist_live_station_health(server, "waterfall", False)
-            retry_failures += 1
-            retry_outage_started_at = retry_outage_started_at or time.monotonic()
-            retry_seconds = main_receiver_retry_delay(retry_failures)
-            state.connection_retry_scheduled(seen_server_generation, "waterfall", retry_seconds)
-            print(f"gl WF retry in {retry_seconds:.0f}s (failure {retry_failures})", flush=True)
-            if stop_event.wait(retry_seconds):
-                break
+            retry.wait(server, exc, stop_event,
+                       cancelled=lambda: (state.kiwi_session_timestamp_snapshot(seen_server_generation) != session_timestamp
+                                          or state.stream_paused_snapshot()
+                                          or state.external_waterfall_snapshot()),
+                       on_wait=lambda delay: state.connection_retry_scheduled(
+                           seen_server_generation, "waterfall", delay, exc))
         finally:
             if ws:
                 state.unregister_transport_socket("waterfall", ws)
@@ -24287,6 +24317,8 @@ def main():
         args.spectrum,
     )
     if remembered_preferences:
+        if remembered_preferences.get("stream_paused") is True:
+            state.set_stream_paused(True)
         filter_preferences = remembered_preferences.get("filter", {})
         if isinstance(filter_preferences, dict):
             state.set_filter(
@@ -25249,6 +25281,7 @@ def main():
         spectrum_enabled, _spectrum_values, _spectrum_peak_values = state.spectrum_snapshot()
         audio_controls, _audio_generation = state.audio_controls_snapshot()
         return {
+            "stream_paused": state.stream_paused_snapshot(),
             "usb_receiver": pending_usb_restore or rtl_lab.remembered_receiver(),
             "audio": {
                 "squelch_level": audio_controls["squelch_level"],
@@ -27163,7 +27196,8 @@ def main():
     if os.environ.get("ITUNER_CM5_BOARD") == "v4" and os.environ.get("ITUNER_CM5_ENCODERS") == "1":
         try:
             from cm5_encoder_input import EncoderReader
-            v4_encoders = EncoderReader()
+            # Zoom and Volume have a detent at each half-cycle.
+            v4_encoders = EncoderReader(edges_per_step=2)
         except Exception as exc:
             print(f"V4 encoders unavailable: {exc}", flush=True)
     try:
@@ -30110,6 +30144,7 @@ def main():
                                 else:
                                     paused = state.set_stream_paused(not state.stream_paused_snapshot())
                                     print(f"gl stream {'paused' if paused else 'resumed'}", flush=True)
+                                    write_remembered_view()
                                 drain_queue(line_queue)
                                 wf_texture.clear()
                             wake_controls()

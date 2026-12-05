@@ -66,17 +66,15 @@ class CatalogueTests(unittest.TestCase):
         self.assertGreaterEqual(result['band_counts']['31 m'],1)
         self.assertEqual(result['band_counts']['25 m'],0)
         self.assertTrue(all(7200 <= c.tuning_khz <= 7450 for c in result['candidates']))
-    def test_first_complete_sweep_then_one_selected_sweep_per_four_others(self):
+    def test_initial_catalogue_rotation_then_quiet_wait(self):
         catalogue = self.start()
         visits = self.drive(catalogue,600)
         labels = [label for label,_ in visits if label!='spectrum']
         self.assertEqual(labels[0],'41 m')
-        following = labels[1:]
-        self.assertGreater(len(following),15)
-        for index in range(0,len(following)-4,5):
-            group = following[index:index+5]
-            self.assertNotIn('41 m',group[:4])
-            self.assertEqual(group[4],'41 m')
+        self.assertEqual(sorted(labels[1:]),['25 m','31 m','49 m'])
+        self.assertEqual(catalogue._rotation_count,1)
+        self.assertIsNone(catalogue.request(('rx',),catalogue._next_rotation_at - 1))
+        self.assertIsNotNone(catalogue.request(('rx',),catalogue._next_rotation_at))
         # Switching band grants one complete first sweep before rotating away.
         catalogue.start(9400,9900,'31 m',('rx',),600)
         switched = [label for label,_ in self.drive(catalogue,660,now=600) if label!='spectrum']

@@ -54,13 +54,25 @@ class KiwiOccupancyTransportTests(unittest.TestCase):
         from unittest.mock import patch
         from kiwi_occupancy import OccupancyCache
         cache = OccupancyCache()
-        sock = ScriptedSocket(self.message(b'badp=1') + self.message(b'badp=0'))
+        sock = ScriptedSocket(self.message(b'sample_rate=12000') + self.message(b'badp=0'))
         ws = kiwi.KiwiWebSocket(sock, 'http://kiwi', 'SND')
         with patch.object(kiwi, 'occupancy', cache), patch.object(ws, 'send_text') as send:
             ws.recv()
             send.assert_not_called()
             ws.recv()
             send.assert_called_once_with('SET GET_USERS')
+
+    def test_ip_limit_stops_other_sessions_for_the_same_receiver(self):
+        from unittest.mock import patch
+        from receiver_retry import RetryBudget
+        sock = ScriptedSocket(self.message(b'ip_limit=30,192.0.2.1'))
+        ws = kiwi.KiwiWebSocket(sock, 'http://kiwi', 'SND')
+        with patch.object(kiwi, 'BUDGET', RetryBudget()), patch.object(ws, 'send_text') as send:
+            with self.assertRaises(kiwi.ReceiverTimeLimitError):
+                ws.recv()
+            with self.assertRaises(kiwi.ReceiverTimeLimitError):
+                kiwi.KiwiWebSocket.connect('http://kiwi', 'W/F')
+            send.assert_not_called()
 
     def test_sound_and_waterfall_share_requests_and_publish_counts(self):
         from unittest.mock import patch

@@ -71,7 +71,13 @@ class LiveTests(unittest.TestCase):
             return calls[0]>30
         stop.is_set.side_effect=stopped;stop.wait.return_value=True
         ws=Mock();ws.recv.return_value=b'MSG badp=0'
-        kiwi=SimpleNamespace(KiwiWebSocket=Mock(),send_kiwi_setup=Mock(),send_wf_setup=Mock(),parse_msg_params=lambda message:{'badp':'0'})
+        kiwi = SimpleNamespace(
+            KiwiWebSocket=Mock(),
+            send_kiwi_setup=Mock(),
+            send_wf_setup=Mock(),
+            parse_msg_params=lambda message: {'badp': '0'},
+            raise_for_kiwi_server_message=Mock(),
+        )
         kiwi.KiwiWebSocket.connect.return_value=ws
         worker.session=SimpleNamespace(lock=threading.Lock(),kiwi=kiwi,config={'server':'http://kiwi.local','freq_khz':7023.3},user='test',waterfall=LiveWaterfall())
         clock=[0.]
@@ -82,6 +88,7 @@ class LiveTests(unittest.TestCase):
             return [],[],[]
         with patch('cw_waterfall.time.monotonic',side_effect=now),patch('cw_waterfall.select.select',side_effect=readable):worker.run()
         kiwi.KiwiWebSocket.connect.assert_called_once_with('http://kiwi.local','W/F',timeout=5,session_timestamp=123)
+        kiwi.raise_for_kiwi_server_message.assert_called_once_with({'badp': '0'})
         kiwi.send_wf_setup.assert_called_once()
         self.assertGreater(calls[0],30) # no early timeout/disconnect after authentication
         self.assertIn('using audio',worker.session.waterfall.reason)

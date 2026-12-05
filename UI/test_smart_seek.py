@@ -471,19 +471,31 @@ class AdaptiveSurveyTests(unittest.TestCase):
         self.assertEqual(search.index,1)
         self.assertEqual(search.skipped,0)
 
-    def test_one_overview_then_continuous_local_passes_preserve_rows(self):
+    def test_one_overview_then_automatic_rescan_wait_preserves_rows(self):
         search = self.start()
         center,zoom = search.request(('rx',),100)
         self.assertEqual(zoom,6)
         self.drive(search,125)
         self.assertTrue(search.overview_done)
-        self.assertGreaterEqual(search.pass_count,1)
+        self.assertEqual(search.pass_count,0)
+        self.assertGreater(search.next_pass_at,125)
+        self.assertIsNone(search.request(('rx',),125))
         self.assertEqual(len(search.candidates),1)
         self.assertAlmostEqual(search.candidates[0].tuning_khz,7300,delta=.12)
         self.assertEqual(search.evidence[search.candidates[0].frequency_khz]['status'],'AM signal')
         self.assertEqual((search.low,search.high),(7200,7450))
         search.close()
         self.assertIsNone(search.request(('rx',),126))
+
+    def test_unattended_rescans_lengthen_the_interval(self):
+        search = self.start()
+        search.overview_done = True
+        for pass_count, wait in enumerate((60, 300, 1200, 3600, 10800, 10800)):
+            search.pass_count = pass_count
+            search.active = True
+            search.index = len(search.windows) - 1
+            search._advance(100)
+            self.assertEqual(search.next_pass_at, 100 + wait)
 
     def test_overview_orders_fine_windows_by_strength_without_publishing_coarse_peaks(self):
         search = self.start()

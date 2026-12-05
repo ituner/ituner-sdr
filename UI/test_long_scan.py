@@ -130,9 +130,6 @@ class SessionTests(unittest.TestCase):
                 session.open()
         self.assertEqual(connect.call_count,1)
         session.close()
-        self.assertEqual(LongScan.retry_delay(1,'badp=5'),60)
-        self.assertEqual(LongScan.retry_delay(1,'timeout'),2)
-        self.assertEqual(LongScan.retry_delay(20,'timeout'),60)
 
     def test_idle_waterfall_stops_rows_and_same_view_resumes_with_only_one_command(self):
         session = KiwiScanSession('http://example.test:8073',1,threading.Event())

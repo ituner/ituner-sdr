@@ -24,6 +24,9 @@ import render_sdr_frontend_mockup as sdr_ui
 from client_identity import CLIENT_NAME
 from local_receivers import create_connection as local_connection
 from kiwi_occupancy import occupancy
+from receiver_command_pacing import receiver_key
+from receiver_retry import (BUDGET, ReceiverAccessError, ReceiverBusyError, ReceiverRetry,
+                            ReceiverTimeLimitError, check_upgrade_response)
 from waterfall_levels import AutoWaterfallLevels
 
 
@@ -131,6 +134,8 @@ class KiwiWebSocket:
 
     @staticmethod
     def connect(endpoint, stream_name, timeout=8.0, session_timestamp=None):
+        retry_key = receiver_key(endpoint)
+        BUDGET.check(retry_key)
         # Kiwi's public proxy fleet occasionally moves a receiver between
         # proxy hosts. It answers the initial WebSocket upgrade with a normal
         # HTTP 307 rather than a WebSocket close. Follow at most two trusted
@@ -168,6 +173,7 @@ class KiwiWebSocket:
                 raw.sendall(request)
 
                 response = read_http_header(raw)
+                check_upgrade_response(response, retry_key)
                 status = response.split(b"\r\n", 1)[0]
                 if b" 101 " in status:
                     expected = base64.b64encode(
@@ -203,6 +209,11 @@ class KiwiWebSocket:
             self._send_frame(0x8, b"")
         except OSError:
             pass
+        finally:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
 
     def recv(self):
         while True:
@@ -248,6 +259,13 @@ class KiwiWebSocket:
             if self.endpoint and self.stream_name in ("SND", "W/F"):
                 if payload.startswith(b"MSG"):
                     params = parse_msg_params(payload)
+                    if ("ip_limit" in params or params.get("too_busy") == "0"
+                            or params.get("badp") in ("1", "3", "4", "7")):
+                        try:
+                            raise_for_kiwi_server_message(params)
+                        except ReceiverAccessError as error:
+                            BUDGET.deny(receiver_key(self.endpoint), error)
+                            raise
                     if "badp" in params:
                         self.authenticated = params["badp"] == "0"
                     if self.authenticated and "user_cb" in params:
@@ -521,7 +539,7 @@ WEBSOCKET_MAX_FRAME_BYTES = 16 * 1024 * 1024
 WEBSOCKET_PARTIAL_FRAME_TIMEOUT_SECONDS = 8.0
 
 
-class KiwiServerBusyError(RuntimeError):
+class KiwiServerBusyError(ReceiverBusyError):
     """The receiver rejected this listener because its allowed slots are full."""
 
     def __init__(self, capacity):
@@ -529,16 +547,23 @@ class KiwiServerBusyError(RuntimeError):
         super().__init__(f"receiver busy (external app capacity {capacity})")
 
 
-class KiwiExternalApiDisabledError(KiwiServerBusyError):
+class KiwiExternalApiDisabledError(ReceiverAccessError):
     """The owner has configured this receiver to reject non-browser clients."""
 
-    def __init__(self):
-        super().__init__(0)
-        self.args = ("external app access disabled by receiver",)
+    def __init__(self, message="external app access disabled by receiver"):
+        self.capacity = 0
+        super().__init__(message)
 
 
 def raise_for_kiwi_server_message(params):
     """Raise the precise access error represented by a Kiwi ``MSG`` packet."""
+    if "ip_limit" in params:
+        raise ReceiverTimeLimitError("Receiver daily listening limit reached")
+    badp = str(params.get("badp", "0"))
+    if badp in ("1", "3", "4", "7"):
+        raise ReceiverAccessError(f"Receiver denied access (badp={badp})")
+    if badp == "5":
+        raise ReceiverBusyError("Receiver disallows an additional connection (badp=5)")
     if "too_busy" not in params:
         return
     try:
@@ -911,11 +936,17 @@ def waterfall_worker(args, state, stop_event):
     seen_view = -1
     seen_server = -1
     reported_first_frame = False
+    retry = ReceiverRetry()
+    retry_endpoint = None
     while not stop_event.is_set():
         ws = None
+        failure = None
         try:
             seen_server, server = state.get_server(seen_server)
             server = server or state.current_server()
+            if server != retry_endpoint:
+                retry, retry_endpoint = ReceiverRetry(), server
+            retry.opening()
             ws = KiwiWebSocket.connect(server, "W/F")
             send_kiwi_setup(ws, "kiwi", args.user)
             seen_view, view = state.get_view(seen_view)
@@ -935,8 +966,8 @@ def waterfall_worker(args, state, stop_event):
                     freq, zoom = new_view
                     send_wf_setup(ws, freq, zoom, args.wf_speed)
 
-                now = int(time.time())
-                if now != last_keepalive:
+                now = time.monotonic()
+                if now - last_keepalive >= 5:
                     ws.send_text("SET keepalive")
                     last_keepalive = now
 
@@ -945,6 +976,7 @@ def waterfall_worker(args, state, stop_event):
                 except socket.timeout:
                     continue
                 if message[:3] == b"W/F" and len(message) > 16:
+                    retry.received()
                     samples = message[16:]
                     floor, ceiling = leveler.levels_for(samples)
                     line = waterfall_line(samples, mapper, floor, ceiling)
@@ -958,14 +990,18 @@ def waterfall_worker(args, state, stop_event):
                         p95 = sorted_samples[min(len(sorted_samples) - 1, int(len(sorted_samples) * 0.95))]
                         state.set_smeter(p95 - 268, source="wf")
                 elif message[:3] == b"MSG":
-                    continue
+                    raise_for_kiwi_server_message(parse_msg_params(message))
         except Exception as exc:
+            failure = exc
             state.set_error(f"WF {exc}")
-            if stop_event.wait(2.0):
-                break
         finally:
             if ws:
                 ws.send_close()
+        if isinstance(failure, ReceiverAccessError):
+            while state.current_server() == server and not stop_event.wait(0.25):
+                pass
+        elif failure:
+            retry.wait(server, failure, stop_event, cancelled=lambda: state.current_server() != server)
 
 
 def snd_worker(args, state, stop_event):
@@ -973,6 +1009,8 @@ def snd_worker(args, state, stop_event):
     seen_server = -1
     player = None
     reported_first_snd = False
+    retry = ReceiverRetry()
+    retry_endpoint = None
     if args.audio:
         player = subprocess.Popen(
             ["aplay", "-q", "-f", "S16_BE", "-r", str(args.audio_rate), "-c", "1"],
@@ -980,9 +1018,13 @@ def snd_worker(args, state, stop_event):
         )
     while not stop_event.is_set():
         ws = None
+        failure = None
         try:
             seen_server, server = state.get_server(seen_server)
             server = server or state.current_server()
+            if server != retry_endpoint:
+                retry, retry_endpoint = ReceiverRetry(), server
+            retry.opening()
             ws = KiwiWebSocket.connect(server, "SND")
             send_kiwi_setup(ws, "kiwi", args.user)
             seen_tune, freq = state.get_tune(seen_tune)
@@ -1002,8 +1044,8 @@ def snd_worker(args, state, stop_event):
                     if configured:
                         send_snd_setup(ws, current_freq, args.mode, args.low_cut, args.high_cut)
 
-                now = int(time.time())
-                if now != last_keepalive:
+                now = time.monotonic()
+                if configured and now - last_keepalive >= 5:
                     ws.send_text("SET keepalive")
                     last_keepalive = now
 
@@ -1025,6 +1067,7 @@ def snd_worker(args, state, stop_event):
 
                 if message[:3] != b"SND" or len(message) < 10:
                     continue
+                retry.received()
 
                 body = message[3:]
                 flags, _seq = struct.unpack("<BI", body[:5])
@@ -1043,12 +1086,16 @@ def snd_worker(args, state, stop_event):
                     except BrokenPipeError:
                         player = None
         except Exception as exc:
+            failure = exc
             state.set_error(f"SND {exc}")
-            if stop_event.wait(2.0):
-                break
         finally:
             if ws:
                 ws.send_close()
+        if isinstance(failure, ReceiverAccessError):
+            while state.current_server() == server and not stop_event.wait(0.25):
+                pass
+        elif failure:
+            retry.wait(server, failure, stop_event, cancelled=lambda: state.current_server() != server)
     if player:
         try:
             player.terminate()

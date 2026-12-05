@@ -177,6 +177,7 @@ class ReceiverTests(unittest.TestCase):
         manager.started=time.monotonic();manager.position=dict(lat=44.4,lon=26.1);manager.active_position=dict(manager.position)
         stamp=time.time();plane=dict(hex='abc123',type='adsb_icao',lat=44.5,lon=26.1,seen=0,seen_pos=0,alt_geom=10000,rssi=-22)
         (manager.data/'aircraft.json').write_text(json.dumps(dict(now=stamp,messages=10,aircraft=[plane])))
+        manager.coverage.snapshot()  # Open the coverage view before asking it to rebuild.
         manager._step();manager.coverage.tick(manager.position)
         data=manager.coverage.snapshot()
         self.assertEqual(data['meta']['retained_positions'],1)

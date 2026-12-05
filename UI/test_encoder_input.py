@@ -3,6 +3,17 @@ from cm5_encoder_input import Quadrature
 
 
 class DecoderTests(unittest.TestCase):
+    def test_half_cycle_reports_each_detent_in_both_directions(self):
+        q = Quadrature(0, edges_per_step=2)
+        self.assertEqual([q.feed(s) for s in (2, 3, 1, 0)], [0, 1, 0, 1])
+        self.assertEqual([q.feed(s) for s in (1, 3, 2, 0)], [0, -1, 0, -1])
+
+    def test_half_cycle_bounce_and_mid_detent_resync(self):
+        q = Quadrature(2, edges_per_step=2)
+        self.assertEqual([q.feed(s) for s in (3, 2, 3, 1, 0)], [0, 0, 0, 0, 1])
+        q.reset(1)
+        self.assertEqual([q.feed(s) for s in (3, 2, 3, 2, 0)], [0, 0, 0, 0, -1])
+
     def test_clockwise_and_counterclockwise(self):
         q = Quadrature(0)
         self.assertEqual(sum(q.feed(s) for s in [2, 3, 1, 0] * 10), 10)

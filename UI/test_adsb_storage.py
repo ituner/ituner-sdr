@@ -47,7 +47,9 @@ class StorageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);now=time.time();samples=[sample(now-5000+i) for i in range(5000)]
             c=ReceptionCoverage(root);c.storage=StorageBudget(root,limit=192*1024,headroom=16*1024)
-            c.add(samples);c.tick(SITE,now);before=c.snapshot()
+            c.add(samples)
+            c.snapshot()
+            c.tick(SITE,now);before=c.snapshot()
             self.assertEqual(before['meta']['retained_positions'],5000)
             maximum=c.maximum_snapshot()
             self.assertTrue(c.flush(force=True))
@@ -64,6 +66,7 @@ class StorageTests(unittest.TestCase):
             # A surviving/rotated packet log must not bypass the durable cutoff.
             (root/'flights.jsonl').write_text(json.dumps(samples[0])+'\n')
             c=ReceptionCoverage(root);c.storage=StorageBudget(root,limit=192*1024,headroom=16*1024)
+            c.snapshot()
             c.tick(SITE,now+7)
             self.assertEqual(c.storage_before,cutoff)
             self.assertEqual(c.db.execute('SELECT count(*) FROM positions WHERE time<=?',(cutoff,)).fetchone()[0],0)

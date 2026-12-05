@@ -18,6 +18,7 @@ import time
 from urllib.parse import urlsplit, parse_qs
 import uuid
 import wave
+from receiver_retry import ReceiverAccessError, ReceiverRetry
 
 # Analog SSTV dial frequencies, not the audio tone frequencies. See docs/sstv.md.
 PRESETS = (
@@ -275,13 +276,14 @@ class Session:
         except ImportError as exc:
             self.report('DEPENDENCY MISSING', str(exc))
             return
-        failures = 0
+        retry = ReceiverRetry()
         while not self.stop_event.is_set():
             ws = None
             try:
                 assembler.reset()
                 self.capture_times.clear()
                 self.report('CONNECTING', self.config['server'])
+                retry.opening()
                 timestamp = time.time_ns()//1000
                 ws = self.kiwi.KiwiWebSocket.connect(self.config['server'], 'SND', timeout=7.0,
                                                      session_timestamp=timestamp)
@@ -310,6 +312,8 @@ class Session:
                     message = ws.recv()
                     if message[:3] == b'MSG':
                         params = self.kiwi.parse_msg_params(message)
+                        if 'ip_limit' in params:
+                            self.kiwi.raise_for_kiwi_server_message(params)
                         if 'too_busy' in params:
                             raise PermissionError('All Kiwi channels are occupied; free one channel, then press Start')
                         if 'badp' in params:
@@ -348,17 +352,19 @@ class Session:
                         pcm = self.kiwi.swap_s16_bytes(pcm)
                     assembler.feed(pcm)
                     last_audio = time.monotonic()
-                    failures = 0
-            except PermissionError as exc:
+                    retry.received(last_audio)
+            except (PermissionError, ReceiverAccessError) as exc:
                 self.report('NO AUDIO', str(exc))
                 break
             except Exception as exc:
                 if self.stop_event.is_set():
                     break
-                failures += 1
-                delay = min(120, 5 * 2**min(failures, 5))
-                self.report('RETRY', f'{str(exc)[:65]} · retry in {delay}s')
-                if self.stop_event.wait(delay):
+                if ws:
+                    ws.send_close()
+                    ws = None
+                if not retry.wait(self.config['server'], exc, self.stop_event,
+                                  on_wait=lambda delay: self.report(
+                                      'RETRY', f'{str(exc)[:65]} · retry in {delay:.0f}s')):
                     break
             finally:
                 self.connection_closed()

@@ -17,9 +17,13 @@ from scan_policy import ScanPolicy
 from smart_seek_catalogue import SpectrumSurvey
 from am_carrier import rf_view_center_hz
 from waterfall_metrics import WaterfallMetrics
+from local_receivers import is_local, lan_address
+from receiver_retry import ReceiverRetry
 
 
 HOURS = (1, 6, 12, 24)
+LAN_SWEEP_INTERVAL = 360
+PUBLIC_SWEEP_INTERVAL = 10800
 
 
 def receiver_address(value):
@@ -240,7 +244,7 @@ class KiwiScanSession:
 
     def _read_ready(self, sockets, timeout):
         now = time.monotonic()
-        if now-self.last_keepalive >= 1:
+        if now-self.last_keepalive >= 5:
             for ws in sockets:
                 ws.send_text('SET keepalive')
             self.last_keepalive = now
@@ -262,6 +266,7 @@ class KiwiScanSession:
     def close(self):
         for ws in self.sockets:
             try:
+                ws.send_close()
                 ws.sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
@@ -278,13 +283,16 @@ class LongScan:
         self.root = Path(root or Path.home()/'.local/state/ituner-long-scan')
         self.config_path = self.root/'settings.json'
         self.lock = threading.RLock()
-        self.config = dict(receiver='',enabled=False,hours=12,period=360)
+        self.config = dict(receiver='',enabled=False,hours=12,period=LAN_SWEEP_INTERVAL)
         try:
             saved = json.loads(self.config_path.read_text())
             self.config.update(receiver=receiver_address(saved['receiver']),enabled=bool(saved.get('enabled')),
                                hours=saved.get('hours',12) if saved.get('hours') in HOURS else 12)
         except (OSError,ValueError,KeyError,TypeError):
             pass
+        host = urlsplit(self.config['receiver']).hostname or ''
+        if not (is_local(host) or lan_address(host)):
+            self.config['period'] = PUBLIC_SWEEP_INTERVAL
         self.history = None
         self.status,self.detail = 'Stopped',''
         try:
@@ -310,6 +318,8 @@ class LongScan:
                 if self.thread and self.thread.is_alive():
                     raise ValueError('Stop Long Scan before changing its receiver.')
                 self.config['receiver'] = receiver_address(receiver)
+                host = urlsplit(self.config['receiver']).hostname or ''
+                self.config['period'] = LAN_SWEEP_INTERVAL if is_local(host) or lan_address(host) else PUBLIC_SWEEP_INTERVAL
             if hours is not None:
                 if hours not in HOURS:
                     raise ValueError('Choose 1, 6, 12 or 24 hours.')
@@ -369,19 +379,17 @@ class LongScan:
             if not self.stopped.is_set():
                 self.status,self.detail,self.band = status,detail,band
 
-    @staticmethod
-    def retry_delay(failures, error):
-        return 60 if 'badp=' in str(error) else min(60,2**min(failures,6))
-
     def _run(self):
         receiver = self.config['receiver']
         policy = ScanPolicy()
-        failures = 0
+        retry = ReceiverRetry()
         while not self.stopped.is_set():
             session = None
+            error = None
+            retry.opening()
             try:
-                self._state('Connecting','Opening a dedicated receiver session…')
-                session = self.session_factory(receiver,self.session_stamp(),self.stopped)
+                self._state('Connecting', 'Opening a dedicated receiver session…')
+                session = self.session_factory(receiver, self.session_stamp(), self.stopped)
                 with self.lock:
                     self.session = session
                 session.open()
@@ -398,56 +406,62 @@ class LongScan:
                     session.set_view(*request)
                     frame = session.read()
                     if frame:
+                        retry.received()
                         survey.feed(frame,session.bandwidth,session.zoom_max,session.zoom_cap,time.monotonic())
-                while not self.stopped.is_set():
-                    cycle = time.monotonic()
-                    for low,high,label in policy.rank_bands((receiver,),self.bands,
-                            session.bandwidth,session.zoom_cap,survey.scores):
-                        if low >= session.bandwidth/1000 or self.stopped.is_set():
-                            continue
-                        engine = SmartSeek(policy)
-                        engine.OBSERVE_SECONDS = 2
-                        engine.start(low,min(high,session.bandwidth/1000),label,(receiver,),time.monotonic(),refresh=True)
-                        while engine.active and not self.stopped.is_set():
-                            request = engine.request((receiver,),time.monotonic(),session.bandwidth,session.zoom_cap)
-                            if request is None:
-                                break
-                            self._state('Scanning',f'{label} · view {engine.index+1} of {len(engine.windows)}',label)
-                            session.set_view(*request)
-                            frame = session.read()
-                            if frame:
-                                engine.feed(frame,session.bandwidth,session.zoom_max,session.zoom_cap,time.monotonic())
-                        if self.stopped.is_set():
+                for low,high,label in policy.rank_bands((receiver,),self.bands,
+                        session.bandwidth,session.zoom_cap,survey.scores):
+                    if low >= session.bandwidth/1000 or self.stopped.is_set():
+                        continue
+                    engine = SmartSeek(policy)
+                    engine.OBSERVE_SECONDS = 2
+                    engine.start(low,min(high,session.bandwidth/1000),label,(receiver,),time.monotonic(),refresh=True)
+                    while engine.active and not self.stopped.is_set():
+                        request = engine.request((receiver,),time.monotonic(),session.bandwidth,session.zoom_cap)
+                        if request is None:
                             break
-                        measured = engine.index >= len(engine.windows) and engine.skipped == 0 and engine.measured_at is not None
-                        self.history.record(receiver,label,low,high,engine.snapshot()['candidates'],measured)
-                        if measured:
-                            failures = 0
-                    with self.lock:
-                        self.next_cycle = cycle+self.config['period']
-                    if self.next_cycle-time.monotonic() >= 3:
-                        session.pause_waterfall()
-                    while not self.stopped.is_set() and time.monotonic() < self.next_cycle:
-                        seconds = math.ceil(self.next_cycle-time.monotonic())
-                        self._state('Waiting',f'Next full sweep in {seconds//60}:{seconds%60:02d}')
-                        session.read()
-            except Exception as error:
-                if not self.stopped.is_set():
-                    failures += 1
-                    delay = self.retry_delay(failures,error)
-                    try:
-                        self.history.record(receiver,'*',0,100000,(),False)
-                    except (sqlite3.Error,OSError):
-                        self._state('History unavailable','Cannot save activity; Long Scan stopped.')
-                        self.stopped.set()
+                        self._state('Scanning',f'{label} · view {engine.index+1} of {len(engine.windows)}',label)
+                        session.set_view(*request)
+                        frame = session.read()
+                        if frame:
+                            retry.received()
+                            engine.feed(frame,session.bandwidth,session.zoom_max,session.zoom_cap,time.monotonic())
+                    if self.stopped.is_set():
                         break
-                    message = 'Receiver busy or authentication required.' if 'badp=' in str(error) else 'Receiver connection interrupted.'
-                    self._state('Reconnecting',message+f' Retrying in {delay} seconds.')
-                    if session:
-                        session.close()
-                    self.stopped.wait(delay)
+                    measured = engine.index >= len(engine.windows) and engine.skipped == 0 and engine.measured_at is not None
+                    self.history.record(receiver,label,low,high,engine.snapshot()['candidates'],measured)
+            except Exception as exc:
+                error = exc
+                if not self.stopped.is_set():
+                    try:
+                        self.history.record(receiver, '*', 0, 100000, (), False)
+                    except (sqlite3.Error, OSError):
+                        self._state('History unavailable', 'Cannot save activity; Long Scan stopped.')
+                        break
             finally:
                 if session:
                     session.close()
                 with self.lock:
                     self.session = None
+            if self.stopped.is_set():
+                break
+            if isinstance(error, kiwi.ReceiverAccessError):
+                self._state('Access denied', str(error))
+                break
+
+            def show_wait(delay):
+                with self.lock:
+                    self.next_cycle = time.monotonic() + delay
+                if error:
+                    self._state('Reconnecting', f'{error} · retry in {math.ceil(delay)} seconds')
+                else:
+                    self._state('Waiting', 'Receiver released until the next sweep')
+
+            period = self.config['period']
+            if error is None and period == LAN_SWEEP_INTERVAL:
+                show_wait(period)
+                if self.stopped.wait(period):
+                    break
+                continue
+            if not retry.wait(receiver, error, self.stopped, on_wait=show_wait,
+                              minimum_delay=period if error is None else 0):
+                break

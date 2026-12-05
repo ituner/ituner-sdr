@@ -1357,7 +1357,7 @@ class BigFrequencyStyleTests(unittest.TestCase):
 
     def test_one_shared_face_size_and_colour(self):
         self.assertEqual(ui.BIG_FREQUENCY_SIZE, 58)
-        self.assertEqual(ui.COMPACT_FREQUENCY_SIZE, 36)
+        self.assertEqual(ui.COMPACT_FREQUENCY_SIZE, 60)
         self.assertEqual(ui.BIG_FREQUENCY_COLOR, ui.VFO_NEON_COLOR)
 
     def test_helper_draws_the_shared_style(self):

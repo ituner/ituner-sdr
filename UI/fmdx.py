@@ -605,10 +605,15 @@ class WebSocket:
 
     @classmethod
     def connect(cls, url, timeout=8.0):
+        from receiver_command_pacing import receiver_key
+        from receiver_retry import BUDGET, check_upgrade_response
+
         parsed = urlparse(url)
         if parsed.scheme not in ("ws", "wss") or not parsed.hostname:
             raise ValueError("invalid WebSocket URL")
         port = parsed.port or (443 if parsed.scheme == "wss" else 80)
+        retry_key = receiver_key(url, "fmdx")
+        BUDGET.check(retry_key)
         raw = socket.create_connection((parsed.hostname, port), timeout=timeout)
         try:
             raw.settimeout(timeout)
@@ -632,6 +637,7 @@ class WebSocket:
             ).encode("ascii")
             raw.sendall(request)
             response = _read_http_header(raw)
+            check_upgrade_response(response, retry_key)
             status = response.split(b"\r\n", 1)[0]
             expected = base64.b64encode(hashlib.sha1(
                 (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")

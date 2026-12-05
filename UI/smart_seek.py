@@ -203,6 +203,7 @@ class SmartSeek:
     TARGET_ZOOM = 8
     MAX_ROWS = 64
     OBSERVE_SECONDS = 1.5
+    RESCAN_DELAYS = (60, 300, 1200, 3600, 10800)
     WINDOW_TIMEOUT = 3.0
     RESPONSE_MARGIN = .5
     MAX_ROW_INTERVAL = .5
@@ -448,7 +449,8 @@ class SmartSeek:
                     return
             self.active = False
             self.rows = []
-            self.next_pass_at = now if self.adaptive else now+2
+            delay = self.RESCAN_DELAYS[min(self.pass_count, len(self.RESCAN_DELAYS) - 1)] if self.adaptive else 2
+            self.next_pass_at = now + delay
         else:
             self._reset_window(now)
 

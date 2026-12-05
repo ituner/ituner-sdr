@@ -69,6 +69,8 @@ class SmartSeekCatalogue:
         self._survey_at = None
         self._initial_done = False
         self._background_passes = 0
+        self._rotation_count = 0
+        self._next_rotation_at = 0
         self._count_cache = {}
         self._count_receiver = None
         self._count_completed = {}
@@ -126,6 +128,8 @@ class SmartSeekCatalogue:
         self._paused.pop(label,None)
         self._initial_done = False
         self._background_passes = 0
+        self._rotation_count = 0
+        self._next_rotation_at = 0
         self._queue = [entry for entry in self._queue if entry != label]
         if continuing and old_label != label and old_label not in self._queue:
             self._queue.append(old_label)
@@ -223,6 +227,10 @@ class SmartSeekCatalogue:
                 else:
                     self._background_passes += 1
                     self._queue = [entry for entry in self._queue if entry != label]
+                    if not self._queue:
+                        delays = SmartSeek.RESCAN_DELAYS
+                        self._next_rotation_at = now + delays[min(self._rotation_count, len(delays) - 1)]
+                        self._rotation_count += 1
             self._remember_count(label,engine,now,complete=True)
         self._suspend(now)
 
@@ -273,9 +281,14 @@ class SmartSeekCatalogue:
         self._queue = [label for _,_,label in ranked if label != self.label]
 
     def _choose(self, context, now, bandwidth_hz, zoom_cap):
-        if not self._initial_done and not self._band_menu:
+        if (not self._band_menu and (not self._initial_done or
+                (self._engine.active and self._background_passes >= self.BACKGROUND_PASSES_PER_RETURN))):
             return self._engine,self.label
-        if not self._band_menu and self._background_passes >= self.BACKGROUND_PASSES_PER_RETURN:
+        if now < self._next_rotation_at:
+            return None,None
+        if (not self._band_menu
+                and self._background_passes >= self.BACKGROUND_PASSES_PER_RETURN
+                and now >= self._engine.next_pass_at):
             return self._engine,self.label
         if self._survey is not None and self._survey.active:
             return self._survey,'spectrum'
@@ -293,7 +306,10 @@ class SmartSeekCatalogue:
                     return self._engine,self.label
         if not self._queue:
             return None,None
-        label = self._queue[0]
+        label = next((label for label in self._queue if label not in self._models
+                      or self._models[label].active or now >= self._models[label].next_pass_at), None)
+        if label is None:
+            return None,None
         engine = self._models.get(label)
         if engine is None:
             low,high,_ = next(band for band in self._bands if band[2] == label)
@@ -316,7 +332,10 @@ class SmartSeekCatalogue:
                 return None
             self._activate(engine,label,now)
         request = self._current.request(context,now,bandwidth_hz,zoom_cap)
-        self._token = self._position(self._current)
+        if request is None and not self._current.active:
+            self._suspend(now)
+        else:
+            self._token = self._position(self._current)
         return request
 
     def feed(self, message, bandwidth_hz, zoom_max, zoom_cap, now):
