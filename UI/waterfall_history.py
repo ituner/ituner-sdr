@@ -4,6 +4,9 @@ from functools import lru_cache
 import time
 
 
+MAX_REVIEW_MAGNIFICATION = 64
+
+
 @lru_cache(maxsize=16)
 def _palette(channels):
     return channels
@@ -60,9 +63,8 @@ class WaterfallHistory:
     def clear(self):
         self.rows = [None] * self.capacity
         self.first = self.next = 0
-        self.anchor = None
         self.last_bucket = None
-        self.last_interaction_at = None
+        self.live()
 
     @property
     def reviewing(self):
@@ -71,6 +73,25 @@ class WaterfallHistory:
     def live(self):
         self.anchor = None
         self.last_interaction_at = None
+        self.review_view = None
+        self.review_zoom_limits = None
+
+    def zoom_review(self, center_khz, span_khz, factor, now):
+        """Magnify stored RF rows independently of the receiver's live span."""
+        if not self.reviewing or self.first == self.next or span_khz <= 0 or factor <= 0:
+            return None
+        if self.review_view is None:
+            top = min(self.next - 1, max(self.first, self.anchor))
+            source_span = self.rows[top % self.capacity].span_khz
+            widest = max(span_khz, source_span or span_khz)
+            self.review_zoom_limits = min(span_khz, widest / MAX_REVIEW_MAGNIFICATION), widest
+        else:
+            center_khz, span_khz = self.review_view
+        minimum, maximum = self.review_zoom_limits
+        span_khz = max(minimum, min(maximum, span_khz / factor))
+        self.review_view = (center_khz, span_khz)
+        self.last_interaction_at = now
+        return span_khz
 
     def resume_if_idle(self, now, touching=False):
         """Return to live after five idle seconds, never during a touch."""

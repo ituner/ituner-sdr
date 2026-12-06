@@ -27,7 +27,7 @@ class EncoderZoomScopeTests(unittest.TestCase):
     def setUp(self):
         names = ('home_screen_blocked', 'home_screen_visible',
                  'encoder_zoom_context', 'encoder_zoom_feedback_visible', 'apply_encoder_zoom',
-                 'change_receiver_map_zoom')
+                 'change_receiver_map_zoom', 'change_history_zoom')
         nodes = [copy.deepcopy(self.nodes[name]) for name in names]
         self.flags = {n.id for n in ast.walk(nodes[0]) if isinstance(n, ast.Name) and n.id.endswith('_open')}
         scope = {name: False for name in self.flags}
@@ -41,6 +41,8 @@ class EncoderZoomScopeTests(unittest.TestCase):
                      shared_keyboard_open=lambda: False, wake_controls=Mock(), change_zoom=Mock(), change_home_encoder_zoom=Mock(return_value="HOME  10 kHz"),
                      args=NS(zoom_osd_seconds=1.8), time=NS(monotonic=lambda: 100),
                      state=NS(waterfall_enabled_snapshot=lambda: True, spectrum_snapshot=lambda: (False,)),
+                     display_freq=7100, display_span=20, active_waterfall_center=lambda freq, span: freq,
+                     format_zoom_span=ui.format_zoom_span,
                      workspace_zoom_context=workspace_zoom_context, zoom_workspace=zoom_workspace,
                      zoom_factor=zoom_factor, clamp=lambda x, a, b: max(a, min(b, x)),
                      RADIOGARDEN_ZOOM_TAP_FACTOR=ui.RADIOGARDEN_ZOOM_TAP_FACTOR,
@@ -180,9 +182,17 @@ class EncoderZoomScopeTests(unittest.TestCase):
         self.scope['change_home_encoder_zoom'].assert_not_called()
         self.scope['wake_controls'].assert_not_called()
 
-    def test_history_review_does_not_zoom_the_hidden_live_receiver(self):
+    def test_history_zoom_does_not_change_the_live_receiver(self):
         self.scope['wf_texture'].history.reviewing = True
+        self.scope['wf_texture'].history.zoom_review = Mock(return_value=20 / 1.10)
+        self.scope['audio_panel_open'] = True
         self.scope['apply_encoder_zoom'](1)
+        self.scope['wf_texture'].history.zoom_review.assert_called_once_with(7100, 20, 1.10, 100)
+        self.assertEqual(self.scope['encoder_zoom_osd_detail'], 'WATERFALL HISTORY  18.2 kHz')
+        self.assertEqual(self.scope['encoder_zoom_osd_context'], ('history',))
+        self.assertTrue(self.scope['encoder_zoom_feedback_visible']())
+        self.scope['wf_texture'].history.reviewing = False
+        self.assertFalse(self.scope['encoder_zoom_feedback_visible']())
         self.scope['change_zoom'].assert_not_called()
         self.scope['web_apps'].publish_encoder_notice.assert_not_called()
         self.scope['change_home_encoder_zoom'].assert_not_called()

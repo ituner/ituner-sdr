@@ -247,7 +247,7 @@ import network_interface
 import kiwi_live_display_fb as kiwi
 from receiver_retry import ReceiverAccessError, ReceiverBusyError, ReceiverRateLimitError, ReceiverRetry, ReceiverTimeLimitError
 from waterfall_history import CompactRow, WaterfallHistory, WaterfallPixels
-from encoder_zoom import ContinuousHomeZoom, workspace_zoom_context, zoom_workspace
+from encoder_zoom import ContinuousHomeZoom, workspace_zoom_context, zoom_factor, zoom_workspace
 import openwebrx_client as owrx
 import openwebrx_directory
 import fmdx
@@ -7414,6 +7414,8 @@ class WaterfallTexture:
                               GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, themed_waterfall_pixels(pixels))
             self.history_view_key = key
             self.history_upload_at = upload_now
+        if self.history.review_view is not None:
+            center_khz, span_khz = self.history.review_view
         texture.draw(x0, y0, x1, y1, center_khz, span_khz)
 
     def draw(self, x0, y0, x1, y1, center_khz=None, span_khz=None, row_offset=0):
@@ -19908,16 +19910,23 @@ def draw_ruler(
         hz += major_step_hz
 
 
-def zoomed_spectrum_values(values, source_span_khz, visible_span_khz):
-    """Resample the central source span for the local 4x display zoom."""
-    if not values or source_span_khz <= visible_span_khz:
+def zoomed_spectrum_values(values, source_span_khz, visible_span_khz, center_offset_khz=None):
+    """Resample live FFT bins against the frequency ruler for the current view."""
+    if not values or source_span_khz <= 0 or visible_span_khz <= 0:
         return values
-    source_fraction = clamp(visible_span_khz / source_span_khz, 0.001, 1.0)
-    left = (1.0 - source_fraction) / 2.0
+    if center_offset_khz is None and source_span_khz <= visible_span_khz:
+        return values
+    source_fraction = visible_span_khz / source_span_khz
+    if center_offset_khz is None:
+        source_fraction = max(0.001, source_fraction)
+    left = (1.0 - source_fraction) / 2.0 + (center_offset_khz or 0) / source_span_khz
     last = len(values) - 1
     result = []
     for index in range(len(values)):
         source_index = (left + source_fraction * index / max(1, last)) * last
+        if not 0 <= source_index <= last:
+            result.append(0.0)
+            continue
         low = int(math.floor(source_index))
         high = min(last, low + 1)
         amount = source_index - low
@@ -19954,6 +19963,7 @@ def draw_spectrum(
     foreground=False,
     source_span_khz=None,
     visible_span_khz=None,
+    center_offset_khz=None,
 ):
     """Draw the amplitude-versus-frequency trace from the Kiwi W/F bins."""
     # In the wide layout the scope intentionally sits over the lower edge of
@@ -20010,8 +20020,8 @@ def draw_spectrum(
                 label_y = y - 2
                 draw_text(text_cache, label_x, label_y, label, spectrum_colors.spectrum_label, 13, True, True, "lm")
     if source_span_khz is not None and visible_span_khz is not None:
-        values = zoomed_spectrum_values(values, source_span_khz, visible_span_khz)
-        peak_values = zoomed_spectrum_values(peak_values, source_span_khz, visible_span_khz)
+        values = zoomed_spectrum_values(values, source_span_khz, visible_span_khz, center_offset_khz)
+        peak_values = zoomed_spectrum_values(peak_values, source_span_khz, visible_span_khz, center_offset_khz)
     if not values:
         return
     top = plot_top
@@ -26376,6 +26386,8 @@ def main():
 
     def change_zoom(delta, animation_duration=0.22):
         nonlocal zoom_osd_until, auto_zoom_levels_used
+        if wf_texture.history.reviewing:
+            return apply_encoder_zoom(delta)
         wake_controls()
         _server, freq_khz, zoom, _smeter, _gen, _server_gen = state.snapshot()
         minimum_zoom = rtl_lab.minimum_zoom() if (state.external_waterfall_snapshot() or rtl_lab.is_running()) else 0
@@ -26426,6 +26438,14 @@ def main():
         animate_to(frequency, span, .12)
         visible_span = f"{span / 1000:.3f} MHz" if span >= 1000 else f"{span:.3f} kHz"
         return f"10% STEP  {visible_span}"
+
+    def change_history_zoom(delta):
+        center = active_waterfall_center(display_freq, display_span)
+        span = wf_texture.history.zoom_review(center, display_span, zoom_factor(delta),
+                                              time.monotonic())
+        if span is not None:
+            detail = f"{span * 1000:.0f} Hz" if span < 1 else format_zoom_span(span)
+            return f"WATERFALL HISTORY  {detail}"
 
     def listen_to_seek_candidate(frequency):
         nonlocal display_freq, candidate_freq, anim_start, inertia_velocity_khz_s
@@ -26588,7 +26608,9 @@ def main():
                     zoom_delta = 1 if rc28_zoom_detents > 0 else -1
                     _server, _freq_khz, current_zoom, _smeter, _generation, _server_generation = state.snapshot()
                     minimum_zoom = rtl_lab.minimum_zoom() if (state.external_waterfall_snapshot() or rtl_lab.is_running()) else 0
-                    if (zoom_delta > 0 and current_zoom >= args.max_zoom) or (zoom_delta < 0 and current_zoom <= minimum_zoom):
+                    at_live_limit = ((zoom_delta > 0 and current_zoom >= args.max_zoom)
+                                     or (zoom_delta < 0 and current_zoom <= minimum_zoom))
+                    if not wf_texture.history.reviewing and at_live_limit:
                         # At an endpoint there is no useful residual travel to
                         # replay when the dial turns back the other way.
                         rc28_zoom_detents = 0
@@ -27674,8 +27696,9 @@ def main():
             return workspace_zoom_context(adsb_workspace, "adsb")
         if picker_open:
             return ("globe",) if picker_map_open and not search_open else None
-        if (not wf_texture.history.reviewing
-                and (state.waterfall_enabled_snapshot() or state.spectrum_snapshot()[0])):
+        if wf_texture.history.reviewing and state.waterfall_enabled_snapshot():
+            return ("history",)
+        if state.waterfall_enabled_snapshot() or state.spectrum_snapshot()[0]:
             return ("home",)
         return None
 
@@ -27689,6 +27712,8 @@ def main():
             return
         if context[0] == "home":
             detail = change_home_encoder_zoom(delta)
+        elif context[0] == "history":
+            detail = change_history_zoom(delta)
         elif context[0] == "globe":
             change_receiver_map_zoom(delta, GLOBE_FINE_ZOOM_FACTOR)
             detail = f"GLOBE  {picker_map_zoom_target:.2f}×"
@@ -27707,6 +27732,7 @@ def main():
         encoder_zoom_osd_context = context
         encoder_zoom_osd_until = time.monotonic() + args.zoom_osd_seconds
         print(f"V4 knob zoom {encoder_zoom_osd_title} steps={delta} {detail}", flush=True)
+        return True
 
     def rail_relocation_active():
         if power_control.open:
@@ -32427,6 +32453,9 @@ def main():
             waterfall_visible = waterfall_y1 > waterfall_y0 and not globe_covering_radio and state.waterfall_enabled_snapshot()
             local_iq_active = state.external_waterfall_snapshot() or rtl_lab.is_running()
             view_center_khz = active_waterfall_center(display_freq, display_span)
+            history_view = wf_texture.history.review_view if waterfall_visible else None
+            render_center_khz, render_span_khz = history_view or (view_center_khz, display_span)
+            history_offset_khz = render_center_khz - view_center_khz if history_view is not None else None
             source_span_khz = active_source_span_khz(zoom)
             # Anchor waterfall rows to the focus layout. Collapsing the
             # waterfall then covers rows under the ruler/status strip instead
@@ -32470,7 +32499,7 @@ def main():
                 spectrum_layer.draw(
                     spectrum_values,
                     spectrum_peak_values,
-                    (spectrum_y0, spectrum_y1, source_span_khz, display_span, rf_canvas_width(),
+                    (spectrum_y0, spectrum_y1, source_span_khz, render_span_khz, history_offset_khz, rf_canvas_width(),
                      theme_system.runtime_revision, SPECTRUM_STYLE),
                     lambda: draw_spectrum(
                         spectrum_y0,
@@ -32479,7 +32508,8 @@ def main():
                         spectrum_peak_values,
                         text_cache,
                         source_span_khz=source_span_khz,
-                        visible_span_khz=display_span,
+                        visible_span_khz=render_span_khz,
+                        center_offset_khz=history_offset_khz,
                     ),
                 )
             overlay_low_cut, overlay_high_cut = filter_view_offsets(low_cut, high_cut)
@@ -32490,13 +32520,13 @@ def main():
             if waterfall_visible and passband_stream_ready:
                 draw_filter_overlay(
                     text_cache,
-                    display_span,
+                    render_span_khz,
                     overlay_low_cut,
                     overlay_high_cut,
                     waterfall_y0,
                     waterfall_y1,
                     0.82,
-                    tuned_offset_hz=(display_freq - view_center_khz) * 1000.0,
+                    tuned_offset_hz=(display_freq - render_center_khz) * 1000.0,
                 )
             scope_passband_visible = spectrum_enabled and spectrum_h > 0 and passband_stream_ready and not globe_covering_radio
             scope_passband_under_top_band = (
@@ -32507,9 +32537,9 @@ def main():
                 # The large VFO's translucent strip must tint the passband,
                 # while its frequency text remains fully legible above it.
                 draw_filter_overlay(
-                    text_cache, display_span, overlay_low_cut, overlay_high_cut,
+                    text_cache, render_span_khz, overlay_low_cut, overlay_high_cut,
                     0, spectrum_y1, 0.82,
-                    tuned_offset_hz=(display_freq - view_center_khz) * 1000.0,
+                    tuned_offset_hz=(display_freq - render_center_khz) * 1000.0,
                     show_markers=False,
                 )
             radio_drawer_visible = LCD_800_MODE and LCD_RADIO_DRAWER_PROGRESS > 0.002
@@ -32557,7 +32587,7 @@ def main():
                 draw_ui(
                     text_cache,
                     display_freq,
-                    display_span,
+                    render_span_khz,
                     smeter_dbm,
                     smeter_peak_dbm,
                     smeter_readout_dbm,
@@ -32617,7 +32647,7 @@ def main():
                         if compact_font_review_open else compact_frequency_font_family
                     ),
                     status_y0=LOGICAL_H - BOTTOM_STATUS_H,
-                    ruler_center_khz=view_center_khz,
+                    ruler_center_khz=render_center_khz,
                     sidebar_open=(radio_setup_open or display_setup_open or audio_panel_open
                         or filter_drawer_open or receiver_home_panel_open or fan_curve_panel_open
                         or frequency_drawer_open or compact_font_review_open
@@ -32642,15 +32672,16 @@ def main():
                     text_cache,
                     foreground=True,
                     source_span_khz=source_span_khz,
-                    visible_span_khz=display_span,
+                    visible_span_khz=render_span_khz,
+                    center_offset_khz=history_offset_khz,
                 )
             if scope_passband_visible and not scope_passband_under_top_band:
                 # RIGHT has no top frequency strip over the RF canvas. Keep
                 # its scope passband above the remaining instrument drawing.
                 draw_filter_overlay(
-                    text_cache, display_span, overlay_low_cut, overlay_high_cut,
+                    text_cache, render_span_khz, overlay_low_cut, overlay_high_cut,
                     0, spectrum_y1, 0.82,
-                    tuned_offset_hz=(display_freq - view_center_khz) * 1000.0,
+                    tuned_offset_hz=(display_freq - render_center_khz) * 1000.0,
                     show_markers=False,
                 )
             if scope_adjust_active and not LCD_800_MODE:

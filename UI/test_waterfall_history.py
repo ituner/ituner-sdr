@@ -111,6 +111,25 @@ class HistoryTests(unittest.TestCase):
         history.scroll(1, 800)
         self.assertFalse(history.reviewing)
 
+    def test_zoom_keeps_time_anchor_and_extends_review_idle_timer(self):
+        history = WaterfallHistory(4)
+        for i in range(20):
+            history.append(row(i), 7100, 40, i)
+        self.assertIsNone(history.zoom_review(7100, 20, 2, now=20))
+        history.scroll(5, 4, now=20)
+        before = history.window(4)
+        self.assertEqual(history.zoom_review(7100, 20, 2, now=24), 10)
+        self.assertEqual(history.review_view, (7100, 10))
+        self.assertFalse(history.resume_if_idle(25))
+        self.assertEqual(history.zoom_review(7300, 50, .01, now=26), 40)
+        self.assertEqual(history.review_view, (7100, 40))
+        self.assertEqual(history.zoom_review(7300, 50, 1000, now=27), 40 / 64)
+        self.assertEqual(history.window(4), before)
+        history.scroll(1, 4, now=28)
+        self.assertEqual(history.review_view, (7100, 40 / 64))
+        self.assertTrue(history.resume_if_idle(33))
+        self.assertIsNone(history.review_view)
+
     def test_duplicate_display_rows_and_late_packets_are_not_retained_twice(self):
         history = WaterfallHistory(4)
         self.assertTrue(history.append(row(1), 7100, 20, 1))
@@ -187,6 +206,13 @@ class HistoryDisplayTests(unittest.TestCase):
             self.assertEqual(ui.is_waterfall_history_drag(0, 0, x, y, args), vertical)
             self.assertEqual(ui.is_deliberate_waterfall_drag(0, 0, x, y, args), horizontal)
 
+    def test_spectrum_aligns_with_shifted_history_ruler(self):
+        zoom = self.ui.zoomed_spectrum_values
+        values = (0, 1, 2, 3, 4)
+        self.assertEqual(zoom(values, 40, 20, 10), (2, 2.5, 3, 3.5, 4))
+        self.assertEqual(zoom(values, 40, 80, 0), (0, 0, 2, 4, 0))
+        self.assertIs(zoom(values, 40, 80), values)
+
     def test_live_control_is_guarded_when_hidden_or_covered(self):
         ui = self.ui
         ui.configure_output(True)
@@ -204,7 +230,7 @@ class HistoryDisplayTests(unittest.TestCase):
         with patch.object(ui, 'GL') as gl, patch.object(ui, 'WF_TEX_W', 4), \
                 patch.object(ui, 'WF_TEX_H', 4), patch.object(ui, 'time') as clock, \
                 patch.object(ui, 'draw_logical_rect'), \
-                patch.object(ui.WaterfallTexture, '_draw_frequency_aligned'):
+                patch.object(ui.WaterfallTexture, '_draw_frequency_aligned') as align:
             clock.monotonic.return_value = 20
             texture = ui.WaterfallTexture(retain_history=True)
             for i in range(20):
@@ -213,6 +239,10 @@ class HistoryDisplayTests(unittest.TestCase):
             texture.history.scroll(5, 4)
             gl.glTexSubImage2D.reset_mock()
             texture.draw(0, 0, 4, 4, 7100, 20)
+            self.assertEqual(gl.glTexSubImage2D.call_count, 1)
+            texture.history.zoom_review(7100, 20, 2, now=20)
+            texture.draw(0, 0, 4, 4, 7300, 40)
+            align.assert_called_with(0, 0, 4, 4, 7100, 10, 0)
             self.assertEqual(gl.glTexSubImage2D.call_count, 1)
             texture.draw(0, 0, 4, 4, 7100, 20)
             self.assertEqual(gl.glTexSubImage2D.call_count, 1)

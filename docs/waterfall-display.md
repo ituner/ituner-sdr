@@ -44,8 +44,11 @@ audio continue while browsing. A historical trace tap does not tune; a horizonta
 drag returns to live tuning. Hold-then-drag still resizes the spectrum.
 TUNE and SCAN stay in place with disabled styling while reviewing history or
 when unavailable; touching a disabled action does not tune or start a scan.
+Turn Zoom to magnify the recorded frequency span while keeping the selected
+time and the live receiver tuning. Zoom and the frequency ruler return to the
+live view with the LIVE button. Magnification uses the bins already captured.
 After five seconds without interaction, the waterfall automatically resumes
-LIVE. Touching or dragging restarts this timer. Both manual and automatic
+LIVE. Touching, dragging or turning Zoom restarts this timer. Both manual and automatic
 returns show LIVE ENABLED in the Zoom notification's position, style and fade.
 
 History is RAM-only and expires after five minutes, including during stream
