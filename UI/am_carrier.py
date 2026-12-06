@@ -7,6 +7,7 @@ from collections import deque
 AM_MODES = frozenset(('am', 'amn', 'amw'))
 MIN_CARRIER_ZOOM = 8
 CARRIER_ESTIMATE_ROWS = 5
+WIDE_CARRIER_RADIUS_HZ = 6000
 
 
 def carrier_available(mode, receiver_type='kiwi'):
@@ -19,8 +20,8 @@ def rf_view_center_hz(requested_hz, bandwidth_hz, zoom):
     return max(half_span, min(bandwidth_hz-half_span, requested_hz))
 
 
-def carrier_peak(rows, first_hz, bin_hz, target_hz, radius_hz):
-    """Require a narrow, prominent, persistent and unambiguous RF peak."""
+def carrier_peak(rows, first_hz, bin_hz, target_hz, radius_hz, *, wider_radius_hz=None):
+    """Prefer a clear nearby carrier, falling back to a wider visible window."""
     if len(rows) < CARRIER_ESTIMATE_ROWS or bin_hz <= 0:
         return None
     size = len(rows[0])
@@ -29,13 +30,16 @@ def carrier_peak(rows, first_hz, bin_hz, target_hz, radius_hz):
     values = [sum(column) / len(rows) for column in zip(*rows)]
     floor = statistics.median(values)
     row_floors = [statistics.median(row) + 10 for row in rows]
+    search_radius = wider_radius_hz if wider_radius_hz is not None else radius_hz
     peaks = []
+    nearby = []
     for i in range(4, size - 4):
         hz = first_hz + i * bin_hz
-        if abs(hz - target_hz) > radius_hz:
+        distance = abs(hz - target_hz)
+        if distance > search_radius:
             continue
         p = values[i]
-        if p < floor + 12 or p >= 253 or p <= values[i-1] or p < values[i+1]:
+        if p < floor + 12 or p <= values[i-1] or p < values[i+1]:
             continue
         # A carrier is a narrow line above its neighbouring modulation.
         shoulders = max(statistics.mean(values[i-4:i-2]),
@@ -46,6 +50,9 @@ def carrier_peak(rows, first_hz, bin_hz, target_hz, radius_hz):
                for row, row_floor in zip(rows, row_floors)) < len(rows) - 1:
             continue
         peaks.append((p, i))
+        if distance <= radius_hz:
+            nearby.append((p, i))
+    peaks = nearby or peaks
     if not peaks:
         return None
     peaks.sort(reverse=True)
@@ -69,6 +76,7 @@ class CarrierSearch:
         self.result_hz = None
         self.last_sequence = None
         self.geometry = None
+        self.bin_hz = 0.0
         self.estimates = deque(maxlen=3)
         self.refine_until = None
 
@@ -80,7 +88,7 @@ class CarrierSearch:
         # Bound analysis on quiet bands while the live feed continues.
         self.deadline = now + 4.0
         self.target_hz = frequency_khz * 1000
-        self.radius_hz = min(2500, max(250, abs(width_hz) / 2))
+        self.radius_hz = min(2500, max(1000, abs(width_hz) / 2))
 
     def finish(self, status, now):
         self.active = False
@@ -122,23 +130,35 @@ class CarrierSearch:
             self.refine_until = None
             self.geometry = geometry
         self.last_sequence = sequence
+        self.bin_hz = bin_hz
         self.rows.append(message[16:])
         if len(self.rows) < CARRIER_ESTIMATE_ROWS:
             return None
-        candidate = carrier_peak(self.rows, first_hz, bin_hz, self.target_hz, self.radius_hz)
+        candidate = carrier_peak(
+            self.rows, first_hz, bin_hz, self.target_hz, self.radius_hz,
+            wider_radius_hz=WIDE_CARRIER_RADIUS_HZ,
+        )
         self.rows.clear()
         if candidate is None or not math.isfinite(candidate):
             self.result_hz = None
             self.estimates.clear()
             return None
         # Independent five-row estimates avoid treating overlapping windows
-        # as extra evidence. Offer the first valid result while refining it.
+        # as extra evidence. Keep separate carriers out of the same average.
+        tolerance = max(1.0, bin_hz * 0.5)
+        if self.estimates and abs(candidate - self.estimates[-1]) > 2 * tolerance:
+            self.estimates.clear()
+            self.result_hz = None
         self.estimates.append(candidate)
+        if abs(candidate - self.target_hz) > self.radius_hz and (
+            len(self.estimates) < 2 or abs(self.estimates[-1] - self.estimates[-2]) > tolerance
+        ):
+            self.result_hz = None
+            return None
         self.result_hz = round(statistics.median(self.estimates))
         self.status = 'READY'
         if self.refine_until is None:
             self.refine_until = now + 2.0
-        tolerance = max(1.0, bin_hz * 0.5)
         if len(self.estimates) == 3 and max(self.estimates)-min(self.estimates) <= tolerance:
             self.finish('READY', now)
         return self.result_hz / 1000

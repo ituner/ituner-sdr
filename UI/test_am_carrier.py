@@ -11,7 +11,7 @@ import kiwi_gl_display as ui
 
 
 def rf_frame(center_khz, zoom, carrier_hz, sequence, cap=14, bandwidth=30000000,
-             neighbour=None, noise=False, broad=False):
+             neighbour=None, noise=False, broad=False, peak_top=210):
     zoom = min(zoom, cap)
     bin_hz = bandwidth / (1024 * 2**zoom)
     start = max(0, round((center_khz*1000 - bin_hz*512) * (1024 * 2**14) / bandwidth))
@@ -23,7 +23,7 @@ def rf_frame(center_khz, zoom, carrier_hz, sequence, cap=14, bandwidth=30000000,
         value = 110 + rng.randrange(-2, 3)
         for hz in (() if noise else (carrier_hz,) + (() if neighbour is None else (neighbour,))):
             distance = (first + i*bin_hz - hz) / bin_hz
-            value = max(value, 210 - (1 if broad else 45) * distance**2)
+            value = max(value, peak_top - (1 if broad else 45) * distance**2)
         row.append(max(0, min(255, round(value))))
     return b'W/F\0' + struct.pack('<III', start, zoom, sequence) + bytes(row)
 
@@ -71,10 +71,49 @@ class CarrierTests(unittest.TestCase):
         found = complete(search, neighbour=10005000)
         self.assertAlmostEqual(found, 10000.037, places=3)
 
-    def test_carrier_outside_window_does_not_tune(self):
+    def test_carrier_outside_capture_does_not_tune(self):
         search = CarrierSearch()
         search.start(10000, 9800, (), 1)
         self.assertIsNone(complete(search, carrier_hz=10004000))
+
+    def test_isolated_carriers_outside_the_passband_are_offered_in_the_live_view(self):
+        for offset in (-4750, -1400, 1400, 4750):
+            with self.subTest(offset=offset):
+                search = CarrierSearch()
+                search.start(10000, 800, (), 1)
+                found = complete(search, zoom=10, carrier_hz=10000000 + offset)
+                self.assertIsNotNone(found)
+                self.assertLess(abs(found * 1000 - (10000000 + offset)), 15)
+
+    def test_clear_nearby_carrier_beats_an_equally_strong_distant_peak(self):
+        search = CarrierSearch()
+        search.start(10000, 3200, (), 1)
+        found = complete(search, zoom=10, carrier_hz=10000300, neighbour=10004800)
+        self.assertAlmostEqual(found, 10000.300, delta=.015)
+
+    def test_equal_wide_candidates_or_carriers_beyond_the_cap_are_not_offered(self):
+        zoom = 10
+        bin_hz = 30000000 / (1024 * 2**zoom)
+        for carrier, neighbour in ((10003600, 10003600 - 320 * bin_hz), (10007000, None)):
+            search = CarrierSearch()
+            search.start(10000, 2200, (), 1)
+            self.assertIsNone(complete(search, zoom=zoom, carrier_hz=carrier, neighbour=neighbour))
+
+    def test_wide_detection_accepts_a_stable_narrow_clipped_peak(self):
+        search = CarrierSearch()
+        search.start(10000, 1000, (), 1)
+        found = complete(search, zoom=10, carrier_hz=10004200, peak_top=270)
+        self.assertAlmostEqual(found, 10004.200, delta=.030)
+
+    def test_wide_results_wait_for_agreement_and_do_not_average_different_carriers(self):
+        search = CarrierSearch()
+        search.start(10000, 1000, (), 1)
+        for window, hz in enumerate((10004200, 9995800, 10004200, 10004200)):
+            for sequence in range(window * 5, (window + 1) * 5):
+                search.feed(rf_frame(10000, 10, hz, sequence), 30000000, 14, 10, 10000, 1 + sequence * .04)
+            if window < 3:
+                self.assertIsNone(search.result_hz)
+        self.assertAlmostEqual(search.result_hz, 10004200, delta=15)
 
     def test_transient_spike_is_not_a_carrier(self):
         frame = rf_frame(10000, 11, 10000037, 1)
@@ -249,6 +288,23 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(state.carrier_search.active)
         self.assertTrue(state.apply_prepared_carrier())
         self.assertAlmostEqual(state.snapshot()[1], 10000.037, places=3)
+
+    def test_tune_applies_the_displayed_frequency_only_when_the_carrier_is_current(self):
+        state = self.state()
+        self.prepare(state)
+        shown = state.carrier_candidate_snapshot()
+        self.assertEqual(shown, 10000.037)
+        state.carrier_search.result_hz += 500
+        self.assertFalse(state.apply_prepared_carrier(shown))
+        self.assertEqual(state.snapshot()[1], 10000)
+        state.carrier_search.result_hz = 10000039
+        self.assertTrue(state.apply_prepared_carrier(shown))
+        self.assertEqual(state.snapshot()[1], shown)
+
+    def test_tune_control_displays_the_prepared_target(self):
+        with patch.object(ui, "draw_styled_two_line_button") as button:
+            ui.draw_carrier_waterfall_button(None, candidate_khz=7104.750)
+        self.assertEqual(button.call_args.args[2:4], ("TUNE", "7104.750"))
 
     def test_no_carrier_timeout_stays_hidden_without_repeated_searches(self):
         state = self.state()

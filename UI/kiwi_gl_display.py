@@ -5526,7 +5526,13 @@ class SharedState:
         with self.lock:
             return self._carrier_ready(time.monotonic())
 
-    def apply_prepared_carrier(self):
+    def carrier_candidate_snapshot(self):
+        with self.lock:
+            if self._carrier_ready(time.monotonic()):
+                return self.carrier_search.result_hz / 1000
+        return None
+
+    def apply_prepared_carrier(self, expected_khz=None):
         """Apply the prepared carrier on tap; never retune speculatively."""
         local = getattr(self, "local_signal_search", None)
         if local is not None and self.external_waterfall_snapshot():
@@ -5537,6 +5543,14 @@ class SharedState:
             if not self._carrier_ready(now):
                 return False
             tuned = self.carrier_search.result_hz / 1000
+            if expected_khz is not None:
+                # Refinement can move the displayed estimate by a few Hz
+                # during a press. Apply the displayed frequency, unless the
+                # evidence has shifted to a different carrier.
+                tolerance_hz = max(5, self.carrier_search.bin_hz * 0.5)
+                if abs(tuned - expected_khz) * 1000 > tolerance_hz:
+                    return False
+                tuned = expected_khz
             if self.wf_view_center_khz is None:
                 self.wf_view_center_khz = self.freq_khz
             self.freq_khz = clamp(tuned, 0, TUNING_MAX_KHZ)
@@ -9388,12 +9402,18 @@ def draw_waterfall_text_button(text_cache, box, label, *, enabled=True, active=F
     )
 
 
-def draw_carrier_waterfall_button(text_cache, status="", alpha=1.0):
+def draw_carrier_waterfall_button(text_cache, alpha=1.0, *, enabled=True, candidate_khz=None):
     if alpha <= 0:
         return
-    # Visibility already means a correction is available. This is an action,
-    # not an announcement that the receiver has tuned automatically.
-    draw_waterfall_text_button(text_cache, carrier_waterfall_box(), "TUNE")
+    box = carrier_waterfall_box()
+    if candidate_khz is None or not enabled:
+        draw_waterfall_text_button(text_cache, box, "TUNE", enabled=enabled)
+        return
+    draw_styled_two_line_button(
+        text_cache, box, "TUNE", f"{candidate_khz:.3f}", fit_full_subtitle=True,
+        style=replace(APP_UI_STYLE.button, title_size=18, subtitle_size=13),
+        fill_alpha=waterfall_button_fill_alpha(False, ui_button_pressed(box)),
+    )
 
 
 def draw_favorite_waterfall_button(favorited):
@@ -25340,6 +25360,8 @@ def main():
     history_seek_started_at = 0.0
     history_seek_offset = 0.0
     tune_button_drawn = False
+    tune_candidate_drawn = None
+    tune_candidate_at_press = None
     catalog_stations = STATIONS
     all_stations = catalog_stations
     main_receiver_capacity = MainReceiverCapacityMonitor()
@@ -29178,6 +29200,7 @@ def main():
                             elif home_screen_visible() and state.audio_controls_snapshot()[0].get("mute", False) and contains(mute_waterfall_box(), x, y):
                                 gesture = "waterfall_mute"
                             elif tune_button_drawn and contains(carrier_waterfall_box(), x, y):
+                                tune_candidate_at_press = tune_candidate_drawn
                                 gesture = ("carrier_tune" if waterfall_action_enabled(
                                     state, "TUNE", wf_texture.history.reviewing) else "waterfall_disabled")
                                 scope_drag_eligible = False
@@ -31833,8 +31856,8 @@ def main():
                                     and waterfall_action_enabled(state, "TUNE", wf_texture.history.reviewing)):
                                 inertia_velocity_khz_s = 0.0
                                 anim_start = 0.0
-                                state.apply_prepared_carrier()
-                                print("gl AM prepared carrier selected", flush=True)
+                                if state.apply_prepared_carrier(tune_candidate_at_press):
+                                    print("gl AM prepared carrier selected", flush=True)
                             wake_controls()
                         elif touch_started and gesture == "spectrum_toggle":
                             moved = max(abs(x - start_x), abs(y - start_y))
@@ -32964,6 +32987,7 @@ def main():
             history_swipe_enabled = False
             history_timeline = None
             tune_button_drawn = False
+            tune_candidate_drawn = None
             if not (
                 menu_open or picker_open or (asr_panel_open and not LCD_800_MODE) or (deepgram_setup_open and not LCD_800_MODE)
                 or tests_panel_open or rtl_lab_open or dj_tune_open
@@ -32998,9 +33022,15 @@ def main():
                         if local_signal_search.active:
                             draw_scan_border(sys.modules[__name__], smart_seek_waterfall_box(), now)
                         scan_button_drawn = True
-                        draw_waterfall_text_button(
-                            text_cache, carrier_waterfall_box(), "TUNE",
-                            enabled=waterfall_action_enabled(state, "TUNE", history.reviewing))
+                        if not history.reviewing:
+                            tune_candidate_drawn = state.carrier_candidate_snapshot()
+                        local_tune_ready = state.external_waterfall_snapshot() and waterfall_action_enabled(
+                            state, "TUNE", history.reviewing,
+                        )
+                        draw_carrier_waterfall_button(
+                            text_cache, enabled=tune_candidate_drawn is not None or local_tune_ready,
+                            candidate_khz=tune_candidate_drawn,
+                        )
                         tune_button_drawn = True
             mute_badge_touch_enabled = waterfall_visible and not (
                 menu_open or picker_open or (asr_panel_open and not LCD_800_MODE) or (deepgram_setup_open and not LCD_800_MODE)
