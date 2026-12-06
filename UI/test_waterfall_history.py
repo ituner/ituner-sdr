@@ -307,7 +307,7 @@ class HistoryDisplayTests(unittest.TestCase):
             slider = ui.waterfall_timeline_box()
             newest, oldest = ui.waterfall_timeline_track(slider)
             self.assertEqual(slider[3] - oldest, 28)
-            self.assertEqual(ui.LOGICAL_H - ui.BOTTOM_STATUS_H - ui.BOTTOM_RULER_H - slider[3], 80)
+            self.assertEqual(ui.LOGICAL_H - ui.BOTTOM_STATUS_H - ui.BOTTOM_RULER_H - slider[3], 48)
             with patch.object(ui, "draw_text") as text, \
                     patch.object(ui, "draw_logical_rounded_rect") as panels, \
                     patch.object(ui, "draw_logical_line"), patch.object(ui, "draw_logical_circle"):
@@ -334,7 +334,7 @@ class HistoryDisplayTests(unittest.TestCase):
             self.assertGreaterEqual(live[3] - live[1], 64)
             thumb = ui.waterfall_timeline_thumb_box(slider, 120, 300)
             self.assertGreaterEqual(thumb[2] - thumb[0], 56)
-            self.assertEqual(thumb[3] - thumb[1], 32)
+            self.assertEqual(thumb[3] - thumb[1], 30)
             x = (thumb[0] + thumb[2]) / 2
             y = (thumb[1] + thumb[3]) / 2 + 16
             offset = ui.waterfall_timeline_grab_offset(x, y, slider, 120, 300)

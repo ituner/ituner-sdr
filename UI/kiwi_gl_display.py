@@ -4800,7 +4800,7 @@ def is_waterfall_history_drag(start_x, start_y, x, y, args):
 
 def waterfall_timeline_box():
     right = rf_canvas_width() - 62
-    bottom = LOGICAL_H - BOTTOM_STATUS_H - BOTTOM_RULER_H - 80
+    bottom = LOGICAL_H - BOTTOM_STATUS_H - BOTTOM_RULER_H - 48
     top = 16 if home_rail_hidden() else max(16, WATERFALL_ACTIONS_TOP)
     return right - 176, top, right, bottom
 
@@ -4851,7 +4851,7 @@ def waterfall_timeline_thumb_box(box, age, seconds):
     top, bottom = waterfall_timeline_track(box)
     center = top + (bottom - top) * clamp(age / seconds, 0.0, 1.0)
     x = box[0] + 44
-    return x - 31, center - 16, x + 31, center + 16
+    return x - 31, center - 15, x + 31, center + 15
 
 
 def waterfall_timeline_grab_offset(x, y, box, age, seconds):
