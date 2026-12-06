@@ -4805,8 +4805,17 @@ def waterfall_timeline_boxes():
             (right - 116, bottom - 64, right, bottom))
 
 
-def waterfall_history_action_at(x, y, timeline_boxes, modal_open=False):
-    if modal_open or timeline_boxes is None:
+def waterfall_live_entry_box():
+    tune_x, top, _right, bottom = carrier_waterfall_box()
+    return tune_x - 82, top, tune_x - 10, bottom
+
+
+def waterfall_history_action_at(x, y, timeline_boxes, *, live_entry_enabled=False, modal_open=False):
+    if modal_open:
+        return None
+    if timeline_boxes is None:
+        if live_entry_enabled and contains(waterfall_live_entry_box(), x, y):
+            return "waterfall_history_open"
         return None
     slider, audio = timeline_boxes
     if contains(slider, x, y) and y >= waterfall_timeline_live_box(slider)[1]:
@@ -4834,6 +4843,19 @@ def waterfall_timeline_released_at_live(x, y, box):
 def waterfall_timeline_age(y, box, seconds):
     top, bottom = waterfall_timeline_track(box)
     return seconds * clamp((y - top) / (bottom - top), 0.0, 1.0)
+
+
+def draw_waterfall_live_entry(text_cache, enabled):
+    box = waterfall_live_entry_box()
+    color = APP_UI_STYLE.palette.notice
+    if enabled:
+        pressed = ui_button_pressed(box)
+        visual = draw_styled_button_frame(box, pressed=pressed,
+                                          fill_alpha=waterfall_button_fill_alpha(False, pressed))
+        if pressed:
+            color = visual.text
+    draw_text(text_cache, (box[0] + box[2]) / 2, (box[1] + box[3]) / 2,
+              "LIVE", color, 18, True, False, "cm", family=APP_UI_STYLE.button.font_family)
 
 
 def draw_waterfall_history_review(text_cache, history, now, boxes, playing, audio_ready):
@@ -28839,6 +28861,7 @@ def main():
                                 sstv_workspace.drag_begin(x, y)
                             elif (history_action := waterfall_history_action_at(
                                 x, y, history_timeline,
+                                live_entry_enabled=history_swipe_enabled,
                                 modal_open=not home_screen_visible(include_home_overlays=False),
                             )) is not None:
                                 gesture = history_action
@@ -29674,7 +29697,13 @@ def main():
                             and gesture not in TOOLBOX_CONTINUOUS_GESTURES
                         ):
                             play_toolbox_confirmation_tone(args)
-                        if touch_started and gesture == "waterfall_history_seek":
+                        if touch_started and gesture == "waterfall_history_open":
+                            if (history_swipe_enabled and history_timeline is None
+                                    and confirmed_box_tap(waterfall_live_entry_box(), start_x, start_y, x, y)
+                                    and max(abs(x - start_x), abs(y - start_y)) <= args.tap_px):
+                                open_waterfall_history()
+                                wake_controls()
+                        elif touch_started and gesture == "waterfall_history_seek":
                             if history_timeline and waterfall_timeline_released_at_live(x, y, history_timeline[0]):
                                 wf_texture.history.live()
                                 wake_controls()
@@ -32888,9 +32917,7 @@ def main():
                                   APP_UI_STYLE.palette.secondary_text, 16, True, False, "lm")
                 else:
                     if history_available:
-                        tune_box = carrier_waterfall_box()
-                        draw_text(text_cache, tune_box[0] - 14, (tune_box[1] + tune_box[3]) / 2, "LIVE",
-                                  APP_UI_STYLE.palette.notice, 18, True, False, "rm")
+                        draw_waterfall_live_entry(text_cache, history_swipe_enabled)
                     draw_favorite_waterfall_button(server in favorite_servers)
                     draw_stream_waterfall_button(text_cache, stream_paused)
                     if not dual_vfo_open and band_navigation_available(server, state.receiver_type_snapshot()):

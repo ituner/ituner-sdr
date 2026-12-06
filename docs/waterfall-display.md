@@ -37,9 +37,10 @@ selected settings; hiding the image does not discard its rows.
 
 ## Five-minute scrollback
 
-On HOME, swipe up anywhere on the live waterfall to enter review. The HISTORY
-label shows the selected row's age. Keep swiping on the waterfall for fine
-scrolling. Swipe up for older rows and down for newer ones. For a larger jump,
+On HOME, tap LIVE or swipe up on the live waterfall to enter review. Both work
+with the sidebar shown or hidden. The HISTORY label shows the selected row's
+age. Keep swiping on the waterfall for fine scrolling. Swipe up for older rows
+and down for newer ones. For a larger jump,
 tap or drag the tall timeline along the right edge. LIVE is at the top and five
 minutes ago is at the bottom. The highlighted part of the track shows how much
 history has accumulated.

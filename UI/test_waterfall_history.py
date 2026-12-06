@@ -231,6 +231,23 @@ class HistoryDisplayTests(unittest.TestCase):
         self.assertFalse(ui.waterfall_timeline_released_at_live(live[0] - 1, y, slider))
         self.assertIn("waterfall_history_seek", ui.VALUE_SLIDER_GESTURES)
 
+    def test_tapping_live_opens_history_in_both_waterfall_widths(self):
+        ui = self.ui
+        ui.configure_output(True)
+        self.addCleanup(ui.set_home_rail_hidden, False)
+        for expanded in (False, True):
+            ui.set_home_rail_hidden(expanded)
+            left, top, right, bottom = ui.waterfall_live_entry_box()
+            x, y = (left + right) / 2, (top + bottom) / 2
+            self.assertGreaterEqual(min(right - left, bottom - top), 56)
+            self.assertLess(right, ui.carrier_waterfall_box()[0])
+            self.assertIsNone(ui.waterfall_history_action_at(x, y, None))
+            self.assertIsNone(ui.waterfall_history_action_at(x, y, None, live_entry_enabled=True, modal_open=True))
+            self.assertEqual(ui.waterfall_history_action_at(x, y, None, live_entry_enabled=True),
+                             "waterfall_history_open")
+            self.assertNotEqual(ui.waterfall_history_action_at(
+                x, y, ui.waterfall_timeline_boxes(), live_entry_enabled=True), "waterfall_history_open")
+
     def test_timeline_and_audio_own_separate_touch_targets(self):
         ui = self.ui
         slider, audio = ui.waterfall_timeline_boxes()
