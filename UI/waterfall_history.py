@@ -73,12 +73,16 @@ class WaterfallHistory:
 
     def live(self):
         self.anchor = None
-        self.partial_view = False
-        self.last_interaction_at = None
         self.review_view = None
         self.review_zoom_limits = None
 
-    def zoom_review(self, center_khz, span_khz, factor, now):
+    def begin_review(self):
+        """Freeze the latest captured row until the operator returns to live."""
+        if not self.reviewing and self.first < self.next:
+            self.anchor = self.next - 1
+        return self.reviewing
+
+    def zoom_review(self, center_khz, span_khz, factor):
         """Magnify stored RF rows independently of the receiver's live span."""
         if not self.reviewing or self.first == self.next or span_khz <= 0 or factor <= 0:
             return None
@@ -92,19 +96,7 @@ class WaterfallHistory:
         minimum, maximum = self.review_zoom_limits
         span_khz = max(minimum, min(maximum, span_khz / factor))
         self.review_view = (center_khz, span_khz)
-        self.last_interaction_at = now
         return span_khz
-
-    def resume_if_idle(self, now, touching=False):
-        """Return to live after five idle seconds, never during a touch."""
-        if not self.reviewing:
-            return False
-        if touching or self.last_interaction_at is None:
-            self.last_interaction_at = now
-        elif now - self.last_interaction_at >= 5.0:
-            self.live()
-            return True
-        return False
 
     def expire(self, now):
         cutoff = now - self.seconds
@@ -130,35 +122,27 @@ class WaterfallHistory:
         self.first = max(self.first, self.next - self.capacity)
         return True
 
-    def top(self, height):
+    def top(self):
         if self.first == self.next:
             return None
         newest = self.next - 1
-        oldest_top = self.first if self.partial_view else min(newest, self.first + max(1, int(height)) - 1)
         if self.anchor is not None:
-            self.anchor = min(newest, max(oldest_top, self.anchor))
+            self.anchor = min(newest, max(self.first, self.anchor))
         return newest if self.anchor is None else self.anchor
 
-    def scroll(self, older_rows, height, now=None):
-        top = self.top(height)
-        if top is None:
-            return
-        self.anchor = top - int(older_rows)
-        self.top(height)
-        if self.anchor == self.next - 1:
-            self.live()
-        else:
-            self.last_interaction_at = time.monotonic() if now is None else now
+    def scroll(self, older_rows):
+        if self.begin_review():
+            self.anchor = min(self.next - 1, max(self.first, self.top() - int(older_rows)))
 
     def window(self, height):
-        top = self.top(height)
+        top = self.top()
         if top is None:
             return ()
         return tuple(self.rows[i % self.capacity]
                      for i in range(top, max(self.first - 1, top - int(height)), -1))
 
-    def timestamp(self, height):
-        top = self.top(height)
+    def timestamp(self):
+        top = self.top()
         return None if top is None else self.rows[top % self.capacity].compact.captured_at
 
     def available_age(self, now):
@@ -166,7 +150,7 @@ class WaterfallHistory:
             return 0.0
         return min(self.seconds, max(0.0, now - self.rows[self.first % self.capacity].compact.captured_at))
 
-    def seek(self, timestamp, height, now, *, playing=False):
+    def seek(self, timestamp):
         """Select the last row at or before a time on the capture clock."""
         if self.first == self.next:
             return
@@ -177,14 +161,8 @@ class WaterfallHistory:
                 low = mid + 1
             else:
                 high = mid
-        self.partial_view = True
-        self.anchor = low - 1
-        self.top(height)
-        if self.anchor == self.next - 1 and not playing:
-            self.live()
-        else:
-            self.last_interaction_at = now
+        self.anchor = max(self.first, low - 1)
 
-    def age(self, now, height):
-        timestamp = self.timestamp(height)
+    def age(self, now):
+        timestamp = self.timestamp()
         return 0 if timestamp is None else max(0, now - timestamp)

@@ -187,7 +187,7 @@ class EncoderZoomScopeTests(unittest.TestCase):
         self.scope['wf_texture'].history.zoom_review = Mock(return_value=20 / 1.10)
         self.scope['audio_panel_open'] = True
         self.scope['apply_encoder_zoom'](1)
-        self.scope['wf_texture'].history.zoom_review.assert_called_once_with(7100, 20, 1.10, 100)
+        self.scope['wf_texture'].history.zoom_review.assert_called_once_with(7100, 20, 1.10)
         self.assertEqual(self.scope['encoder_zoom_osd_detail'], 'WATERFALL HISTORY  18.2 kHz')
         self.assertEqual(self.scope['encoder_zoom_osd_context'], ('history',))
         self.assertTrue(self.scope['encoder_zoom_feedback_visible']())

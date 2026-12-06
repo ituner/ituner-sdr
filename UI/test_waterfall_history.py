@@ -12,7 +12,7 @@ def row(at, width=4, value=42):
 
 
 class HistoryTests(unittest.TestCase):
-    def test_adaptive_playback_keeps_captures_and_idle_live_during_review(self):
+    def test_live_rows_keep_arriving_while_review_stays_at_selected_time(self):
         import queue
         from waterfall_presenter import WaterfallPresenter
 
@@ -21,47 +21,32 @@ class HistoryTests(unittest.TestCase):
         pending = queue.Queue()
         for i in range(20):
             history.append(row(i), 7100, 20, i)
-        history.scroll(5, 4, now=20)
+        history.scroll(5)
         anchor = history.window(4)
-        resumed = False
         for frame in range(181):
             now = 20 + frame / 30
             if frame % 6 == 0:
                 pending.put(row(now))
             for compact in presenter.take(pending, now, 23, 'receiver'):
                 history.append(compact, 7200, 20, now)
-            if now < 25:
-                self.assertEqual(history.window(4), anchor)
-            resumed = history.resume_if_idle(now) or resumed
-        self.assertTrue(resumed)
+            self.assertEqual(history.window(4), anchor)
+        self.assertTrue(history.reviewing)
+        history.live()
         self.assertFalse(history.reviewing)
         self.assertGreater(history.window(4)[0].compact.captured_at, 25)
         self.assertEqual(history.window(4)[0].center_khz, 7200)
 
-    def test_idle_resume_waits_five_seconds_and_touch_restarts_timer(self):
+    def test_entering_review_freezes_latest_row_even_without_a_seek(self):
         history = WaterfallHistory(4)
-        for i in range(20):
-            history.append(row(i), 7100, 20, i)
-        history.scroll(5, 4, now=20)
-        self.assertFalse(history.resume_if_idle(24.99))
-        self.assertFalse(history.resume_if_idle(25, touching=True))
-        self.assertFalse(history.resume_if_idle(29.99))
-        self.assertTrue(history.resume_if_idle(30))
-        self.assertFalse(history.reviewing)
-        self.assertFalse(history.resume_if_idle(35))
-
-    def test_live_rows_do_not_reset_idle_timer_but_another_scroll_does(self):
-        history = WaterfallHistory(4)
-        for i in range(20):
-            history.append(row(i), 7100, 20, i)
-        history.scroll(5, 4, now=20)
-        history.append(row(24), 7100, 20, 24)
-        history.scroll(1, 4, now=24)
-        self.assertFalse(history.resume_if_idle(25))
-        self.assertTrue(history.resume_if_idle(29))
-        history.scroll(1, 4, now=30)
-        history.clear()
-        self.assertFalse(history.resume_if_idle(40))
+        self.assertFalse(history.begin_review())
+        history.append(row(1), 7100, 20, 1)
+        self.assertTrue(history.begin_review())
+        history.append(row(10), 7100, 20, 10)
+        self.assertEqual(history.timestamp(), 1)
+        self.assertTrue(history.begin_review())
+        self.assertEqual(history.timestamp(), 1)
+        history.live()
+        self.assertEqual(history.timestamp(), 10)
 
     def test_five_minutes_and_memory_are_bounded_at_high_input_rates(self):
         history = WaterfallHistory(4)
@@ -78,7 +63,7 @@ class HistoryTests(unittest.TestCase):
         history = WaterfallHistory(4)
         for i in range(20):
             history.append(row(i, value=i), 7100 + i, 20, i)
-        history.scroll(5, 4)
+        history.scroll(5)
         before = history.window(4)
         for i in range(20, 25):
             history.append(row(i), 9000, 40, i)
@@ -92,56 +77,57 @@ class HistoryTests(unittest.TestCase):
         history = WaterfallHistory(4)
         for i in range(20):
             history.append(row(i), 7100, 40, i)
-        history.seek(0, 10, 20)
-        self.assertEqual(history.timestamp(10), 0)
+        history.seek(0)
+        self.assertEqual(history.timestamp(), 0)
         self.assertEqual(len(history.window(10)), 1)
-        history.zoom_review(7100, 40, 2, 21)
-        history.seek(4.5, 10, 22, playing=True)
-        self.assertEqual(history.timestamp(10), 4)
+        history.zoom_review(7100, 40, 2)
+        history.seek(4.5)
+        self.assertEqual(history.timestamp(), 4)
         self.assertEqual(history.review_view, (7100, 20))
-        history.seek(30, 10, 24)
-        self.assertFalse(history.reviewing)
+        history.seek(30)
+        self.assertEqual(history.timestamp(), 19)
+        self.assertTrue(history.reviewing)
 
     def test_expiry_clamps_oldest_view_even_without_new_data(self):
         history = WaterfallHistory(4, seconds=10)
         for i in range(11):
             history.append(row(i), 7100, 20, i)
-        history.scroll(1000, 4)
+        history.scroll(1000)
         history.expire(15)
-        self.assertEqual([r.compact.captured_at for r in history.window(4)], [8, 7, 6, 5])
+        self.assertEqual([r.compact.captured_at for r in history.window(4)], [5])
         history.expire(21)
         self.assertFalse(history.reviewing)
         self.assertEqual(history.window(4), ())
         self.assertTrue(all(r is None for r in history.rows))
 
-    def test_scroll_to_latest_resumes_live_and_short_history_clamps(self):
+    def test_scroll_clamps_to_both_ends_and_latest_stays_in_history(self):
         history = WaterfallHistory(4)
         for i in range(10):
             history.append(row(i), 7100, 20, i)
-        history.scroll(50, 4)
-        self.assertEqual(history.top(4), 3)
-        history.scroll(-500, 4)
-        self.assertFalse(history.reviewing)
-        history.scroll(1, 800)
-        self.assertFalse(history.reviewing)
+        history.scroll(50)
+        self.assertEqual(history.top(), 0)
+        history.scroll(-500)
+        self.assertTrue(history.reviewing)
+        self.assertEqual(history.top(), 9)
+        history.scroll(1)
+        self.assertEqual(history.top(), 8)
 
-    def test_zoom_keeps_time_anchor_and_extends_review_idle_timer(self):
+    def test_zoom_keeps_time_anchor_until_explicit_return_to_live(self):
         history = WaterfallHistory(4)
         for i in range(20):
             history.append(row(i), 7100, 40, i)
-        self.assertIsNone(history.zoom_review(7100, 20, 2, now=20))
-        history.scroll(5, 4, now=20)
+        self.assertIsNone(history.zoom_review(7100, 20, 2))
+        history.scroll(5)
         before = history.window(4)
-        self.assertEqual(history.zoom_review(7100, 20, 2, now=24), 10)
+        self.assertEqual(history.zoom_review(7100, 20, 2), 10)
         self.assertEqual(history.review_view, (7100, 10))
-        self.assertFalse(history.resume_if_idle(25))
-        self.assertEqual(history.zoom_review(7300, 50, .01, now=26), 40)
+        self.assertEqual(history.zoom_review(7300, 50, .01), 40)
         self.assertEqual(history.review_view, (7100, 40))
-        self.assertEqual(history.zoom_review(7300, 50, 1000, now=27), 40 / 64)
+        self.assertEqual(history.zoom_review(7300, 50, 1000), 40 / 64)
         self.assertEqual(history.window(4), before)
-        history.scroll(1, 4, now=28)
+        history.scroll(1)
         self.assertEqual(history.review_view, (7100, 40 / 64))
-        self.assertTrue(history.resume_if_idle(33))
+        history.live()
         self.assertIsNone(history.review_view)
 
     def test_duplicate_display_rows_and_late_packets_are_not_retained_twice(self):
@@ -164,7 +150,7 @@ class HistoryTests(unittest.TestCase):
         history = WaterfallHistory(4)
         for i in range(10):
             history.append(row(i), 7100, 20, i)
-        history.scroll(3, 2)
+        history.scroll(3)
         history.clear()
         self.assertEqual(history.window(4), ())
         self.assertFalse(history.reviewing)
@@ -227,30 +213,36 @@ class HistoryDisplayTests(unittest.TestCase):
         self.assertEqual(zoom(values, 40, 80, 0), (0, 0, 2, 4, 0))
         self.assertIs(zoom(values, 40, 80), values)
 
-    def test_live_control_is_guarded_when_hidden_or_covered(self):
+    def test_live_entry_and_review_back_have_distinct_hit_targets(self):
         ui = self.ui
         ui.configure_output(True)
-        x0, y0, x1, y1 = ui.waterfall_live_box()
+        x0, y0, x1, y1 = ui.waterfall_history_entry_box()
         x, y = (x0 + x1) / 2, (y0 + y1) / 2
         self.assertGreaterEqual(x0, 0)
         self.assertGreaterEqual(x1 - x0, 48)
-        self.assertFalse(ui.waterfall_history_touch(x, y, False))
-        self.assertFalse(ui.waterfall_history_touch(x, y, True, modal_open=True))
-        self.assertTrue(ui.waterfall_history_touch(x, y, True))
+        self.assertIsNone(ui.waterfall_history_action_at(x, y, False, None))
+        self.assertIsNone(ui.waterfall_history_action_at(x, y, True, None, modal_open=True))
+        self.assertEqual(ui.waterfall_history_action_at(x, y, True, None), "waterfall_history_open")
         self.assertLess(x1, ui.carrier_waterfall_box()[0])
+        back = ui.waterfall_history_back_box()
+        bx, by = (back[0] + back[2]) / 2, (back[1] + back[3]) / 2
+        boxes = ui.waterfall_timeline_boxes(280)
+        self.assertIsNone(ui.waterfall_history_action_at(bx, by, True, None))
+        self.assertEqual(ui.waterfall_history_action_at(bx, by, False, boxes), "waterfall_history_back")
 
     def test_timeline_and_audio_own_separate_touch_targets(self):
         ui = self.ui
-        slider, audio = ui.waterfall_timeline_boxes()
+        slider, audio = ui.waterfall_timeline_boxes(280)
         for box, action in ((slider, "waterfall_history_seek"), (audio, "waterfall_history_audio")):
             x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
             self.assertGreaterEqual(box[3] - box[1], 56)
-            self.assertEqual(ui.waterfall_history_action_at(x, y, True, True), action)
-            self.assertIsNone(ui.waterfall_history_action_at(x, y, True, False))
-            self.assertIsNone(ui.waterfall_history_action_at(x, y, True, True, modal_open=True))
-        oldest, newest = ui.waterfall_timeline_track(slider)
-        self.assertEqual(ui.waterfall_timeline_age(oldest, 300), 300)
-        self.assertEqual(ui.waterfall_timeline_age(newest, 300), 0)
+            self.assertEqual(ui.waterfall_history_action_at(x, y, False, (slider, audio)), action)
+            self.assertIsNone(ui.waterfall_history_action_at(x, y, True, None))
+            self.assertIsNone(ui.waterfall_history_action_at(x, y, False, (slider, audio), modal_open=True))
+        newest, oldest = ui.waterfall_timeline_track(slider)
+        self.assertEqual(ui.waterfall_timeline_age(oldest, slider, 300), 300)
+        self.assertEqual(ui.waterfall_timeline_age(newest, slider, 300), 0)
+        self.assertEqual(ui.waterfall_timeline_age((newest + oldest) / 2, slider, 300), 150)
 
     def test_anchored_view_uploads_only_after_scroll_or_theme_change(self):
         ui = self.ui
@@ -263,11 +255,11 @@ class HistoryDisplayTests(unittest.TestCase):
             for i in range(20):
                 compact = row(i)
                 texture.push_line(WaterfallPixels(compact.rgba(), compact), 7100, 20)
-            texture.history.scroll(5, 4)
+            texture.history.scroll(5)
             gl.glTexSubImage2D.reset_mock()
             texture.draw(0, 0, 4, 4, 7100, 20)
             self.assertEqual(gl.glTexSubImage2D.call_count, 1)
-            texture.history.zoom_review(7100, 20, 2, now=20)
+            texture.history.zoom_review(7100, 20, 2)
             texture.draw(0, 0, 4, 4, 7300, 40)
             align.assert_called_with(0, 0, 4, 4, 7100, 10, 0)
             self.assertEqual(gl.glTexSubImage2D.call_count, 1)
@@ -278,7 +270,7 @@ class HistoryDisplayTests(unittest.TestCase):
             gl.glTexSubImage2D.reset_mock()
             texture.draw(0, 0, 4, 4, 7100, 20)
             gl.glTexSubImage2D.assert_not_called()
-            texture.history.scroll(1, 4)
+            texture.history.scroll(1)
             texture.draw(0, 0, 4, 4, 7100, 20)
             gl.glTexSubImage2D.assert_not_called()
             clock.monotonic.return_value += .04

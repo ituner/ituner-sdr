@@ -37,24 +37,21 @@ selected settings; hiding the image does not discard its rows.
 
 ## Five-minute scrollback
 
-On HOME, tap HISTORY or swipe vertically on the waterfall to open the timeline.
-Tap or drag the timeline to select a time, from five minutes ago to Live. The
-highlighted segment shows how much history has accumulated. LIVE displays how
-far back you are. Tap it to close the timeline and return to current reception.
-A horizontal drag on the waterfall returns to live tuning. To resize the
-spectrum on the LCD, start a hold-and-drag in the spectrum pane or at its lower
-edge with the timeline closed.
-TUNE and SCAN stay in place with disabled styling while reviewing history or
-when unavailable; touching a disabled action does not tune or start a scan.
-Turn Zoom to magnify the recorded frequency span while keeping the selected
-time and the live receiver tuning. Zoom and the frequency ruler return to the
-live view with the LIVE button. Magnification uses the bins already captured.
-Tap PLAY AUDIO to hear the selected time. The waterfall advances with the audio
-and both return to live at the end of the selection. STOP AUDIO pauses the review
-at its current time and returns the speaker to live reception. Scrubbing stops
-replay so you can select a different time. Live reception keeps filling both
-buffers using the existing audio and waterfall connections. After five seconds
-without interaction or active replay, a historical view returns to Live.
+On HOME, tap HISTORY or swipe up on the waterfall to enter review. The HISTORY
+label shows the selected row's age. Swipe up for older rows or down for newer
+ones. For a larger jump, tap or drag the vertical timeline. Newest is at the top
+and five minutes ago is at the bottom. The highlighted part of the track shows
+how much history has accumulated.
+
+Tap BACK TO LIVE to resume the live waterfall and its tuning controls. History
+stays open while you browse. Turn Zoom to magnify the recorded frequency span at
+the selected time. The spectrum above it shows the current live signal. To
+resize the spectrum on the LCD, start a hold-and-drag in the live spectrum pane.
+
+Tap PLAY AUDIO to hear the selected time and advance the waterfall with it.
+Stopping, scrubbing, or reaching the end of replay brings live sound back to the
+speaker and keeps the waterfall in History. Live reception keeps filling both
+buffers using the existing audio and waterfall connections.
 
 History is RAM-only and expires after five minutes. Changing receiver, pausing
 the stream or restarting starts a new history. Each captured row retains its frequency
