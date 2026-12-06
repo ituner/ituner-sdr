@@ -4851,13 +4851,16 @@ def waterfall_timeline_thumb_box(box, age, seconds):
     top, bottom = waterfall_timeline_track(box)
     center = top + (bottom - top) * clamp(age / seconds, 0.0, 1.0)
     x = box[0] + 44
-    return x - 31, center - 18, x + 31, center + 18
+    return x - 31, center - 16, x + 31, center + 16
 
 
 def waterfall_timeline_grab_offset(x, y, box, age, seconds):
     thumb = waterfall_timeline_thumb_box(box, age, seconds)
-    if not waterfall_timeline_released_at_live(x, y, box) and contains_with_guard(thumb, x, y, guard=10):
-        return y - (thumb[1] + thumb[3]) / 2
+    center_y = (thumb[1] + thumb[3]) / 2
+    # Keep the full touch target even with the slimmer thumb.
+    grab_box = thumb[0] - 10, center_y - 28, thumb[2] + 10, center_y + 28
+    if not waterfall_timeline_released_at_live(x, y, box) and contains(grab_box, x, y):
+        return y - center_y
     return None
 
 

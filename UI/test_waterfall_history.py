@@ -334,7 +334,7 @@ class HistoryDisplayTests(unittest.TestCase):
             self.assertGreaterEqual(live[3] - live[1], 64)
             thumb = ui.waterfall_timeline_thumb_box(slider, 120, 300)
             self.assertGreaterEqual(thumb[2] - thumb[0], 56)
-            self.assertGreaterEqual(thumb[3] - thumb[1], 36)
+            self.assertEqual(thumb[3] - thumb[1], 32)
             x = (thumb[0] + thumb[2]) / 2
             y = (thumb[1] + thumb[3]) / 2 + 16
             offset = ui.waterfall_timeline_grab_offset(x, y, slider, 120, 300)
