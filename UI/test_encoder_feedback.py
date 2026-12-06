@@ -58,7 +58,6 @@ class EncoderFeedbackTests(unittest.TestCase):
         self.assertEqual(env['volume_osd_until'], 12)
         self.assertEqual(env['zoom_osd_until'], 0)
         self.assertEqual(env['encoder_zoom_osd_until'], 0)
-        self.assertEqual(env['zoom_unavailable_osd_until'], 0)
         env['web_apps'].publish_encoder_notice.assert_called_once_with('VOLUME','51%',2)
         self.assertTrue(env['preferences_dirty'])
 
@@ -98,12 +97,12 @@ class EncoderFeedbackTests(unittest.TestCase):
                  text_cache=None, now=10, encoder_zoom_osd_until=12,
                  encoder_zoom_feedback_visible=lambda:True,
                  encoder_zoom_osd_context=('map',),
-                 encoder_zoom_osd_title='ZOOM', encoder_zoom_osd_detail='MAP  2x', zoom_unavailable_osd_until=12,
+                 encoder_zoom_osd_title='ZOOM', encoder_zoom_osd_detail='MAP  2x',
                  volume_osd_until=12, audio_volume=.5,
                  green_osd_alpha=ui.green_osd_alpha,args=SimpleNamespace(zoom_osd_seconds=2))
         exec(self.foreground_code,env)
-        self.assertEqual(order,['compose','LOADING','restore','ZOOM','ZOOM','volume'])
-        order.clear();env.update(encoder_zoom_osd_until=0,zoom_unavailable_osd_until=0,volume_osd_until=0)
+        self.assertEqual(order,['compose','LOADING','restore','ZOOM','volume'])
+        order.clear();env.update(encoder_zoom_osd_until=0,volume_osd_until=0)
         exec(self.foreground_code,env)
         self.assertEqual(order,['compose','LOADING','restore'])
         order.clear()

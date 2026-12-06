@@ -247,7 +247,7 @@ import network_interface
 import kiwi_live_display_fb as kiwi
 from receiver_retry import ReceiverAccessError, ReceiverBusyError, ReceiverRateLimitError, ReceiverRetry, ReceiverTimeLimitError
 from waterfall_history import CompactRow, WaterfallHistory, WaterfallPixels
-from encoder_zoom import ContinuousHomeZoom, zoom_workspace
+from encoder_zoom import ContinuousHomeZoom, workspace_zoom_context, zoom_workspace
 import openwebrx_client as owrx
 import openwebrx_directory
 import fmdx
@@ -25110,7 +25110,6 @@ def main():
     zoom_osd_until = 0.0
     local_search_osd = None
     local_search_osd_until = 0.0
-    zoom_unavailable_osd_until = 0.0
     encoder_zoom_osd_until = 0.0
     encoder_zoom_osd_detail = ""
     encoder_zoom_osd_title = "ZOOM"
@@ -27616,27 +27615,30 @@ def main():
                 return True
         return False
 
-    def zoom_blocking_screen_open(*, include_home_overlays=True):
-        """These screens cover zoomable content, including all modal controls."""
+    def home_screen_blocked(*, include_home_overlays=True, allow_menus=False):
+        """Separate radio menus from screens that take over the live workspace."""
         return (
-            menu_open or settings_menu_open or digital_menu_open
-            or radio_setup_open or audio_panel_open or display_setup_open or filter_drawer_open
-            or receiver_home_panel_open or fan_curve_panel_open or frequency_drawer_open
-            or frequency_entry_open or compact_font_review_open or network_panel_open
-            or tests_panel_open or asr_panel_open or deepgram_setup_open or band_navigation_open
-            or wspr_panel_open or wspr_identity_open or dj_tune_open or rtl_lab_open or font_lab_open
-            or filter_panel_open or dual_vfo_open or dual_vfo_mode_open or dual_vfo_picker_open
-            or theme_editor.open or smeter_picker.open or application_update.open or power_control.open
+            (not allow_menus and (
+                menu_open or settings_menu_open or digital_menu_open
+                or radio_setup_open or audio_panel_open or display_setup_open or filter_drawer_open
+                or receiver_home_panel_open or fan_curve_panel_open or frequency_drawer_open
+                or compact_font_review_open or network_panel_open or tests_panel_open or asr_panel_open
+                or band_navigation_open or filter_panel_open or theme_editor.open or smeter_picker.open
+                or (include_home_overlays and (cpu_utilization_graph_open or audio_transport_graph_open
+                    or (LCD_800_MODE and LCD_RADIO_DRAWER_PROGRESS > 0.002)))
+            ))
+            or frequency_entry_open or deepgram_setup_open or wspr_panel_open or wspr_identity_open
+            or dj_tune_open or rtl_lab_open or font_lab_open
+            or dual_vfo_open or dual_vfo_mode_open or dual_vfo_picker_open
+            or application_update.open or power_control.open
             or audio_test_workspace.open or microphone_workspace.open or station_workspace.open
             or usb_radios_workspace.open or cw_workspace.open
             or qrss_workspace.open or hell_workspace.open or sstv_workspace.open
             or usb_popup.visible() or web_apps.blocks_touch
-            or (include_home_overlays and (cpu_utilization_graph_open or audio_transport_graph_open
-                or (LCD_800_MODE and LCD_RADIO_DRAWER_PROGRESS > 0.002)))
         )
 
     def home_screen_visible(*, include_home_overlays=True):
-        return not (usb_station_view.open or zoom_blocking_screen_open(include_home_overlays=include_home_overlays) or picker_open or seek_view.open
+        return not (usb_station_view.open or home_screen_blocked(include_home_overlays=include_home_overlays) or picker_open or seek_view.open
                     or adsb_workspace.open or vhf_workspace.open)
 
     def muted_rf_notice_visible():
@@ -27660,29 +27662,20 @@ def main():
         return LCD_800_MODE and not home_rail_hidden() and home_screen_visible(include_home_overlays=False)
 
     def encoder_zoom_context():
-        """Invalidate map feedback as soon as its visible page is replaced."""
-        if zoom_blocking_screen_open() or shared_keyboard_open():
+        """Route to the current zoomable workspace through its menus."""
+        if (home_screen_blocked(allow_menus=True) or shared_keyboard_open()
+                or (radio_setup_open and fmdx_shared_prompt_open) or usb_station_view.open):
             return None
         if seek_view.open:
-            view = seek_view.long_view
-            return ("scan", view.page) if view is not None and view.open and not view.keyboard else None
+            return workspace_zoom_context(seek_view.long_view, "scan")
         if vhf_workspace.open:
-            if vhf_workspace.dongles.open or vhf_workspace.overlay:
-                return None
-            if vhf_workspace.mode == "spectrum":
-                view = vhf_workspace.spectrum
-                return ("spectrum", view.screen) if not view.overlay else None
-            return ("vhf", vhf_workspace.mode, vhf_workspace.view)
+            return workspace_zoom_context(vhf_workspace, "vhf")
         if adsb_workspace.open:
-            if any(getattr(getattr(adsb_workspace, name, None), "open", False)
-                   for name in ("dongles", "radio_info")):
-                return None
-            if adsb_workspace.coverage_open and adsb_workspace.coverage_view.window_open:
-                return None
-            return ("adsb", adsb_workspace.current_screen())
-        if picker_open and picker_map_open and not search_open:
-            return ("globe",)
-        if home_screen_visible() and not wf_texture.history.reviewing:
+            return workspace_zoom_context(adsb_workspace, "adsb")
+        if picker_open:
+            return ("globe",) if picker_map_open and not search_open else None
+        if (not wf_texture.history.reviewing
+                and (state.waterfall_enabled_snapshot() or state.spectrum_snapshot()[0])):
             return ("home",)
         return None
 
@@ -27690,42 +27683,30 @@ def main():
         return encoder_zoom_osd_context is not None and encoder_zoom_osd_context == encoder_zoom_context()
 
     def apply_encoder_zoom(delta):
-        nonlocal zoom_osd_until
-        nonlocal zoom_unavailable_osd_until, encoder_zoom_osd_until, encoder_zoom_osd_detail
+        nonlocal zoom_osd_until, encoder_zoom_osd_until, encoder_zoom_osd_detail
         nonlocal encoder_zoom_osd_context, encoder_zoom_osd_title, volume_osd_until
-        if not delta:
+        if not delta or (context := encoder_zoom_context()) is None:
+            return
+        if context[0] == "home":
+            detail = change_home_encoder_zoom(delta)
+        elif context[0] == "globe":
+            change_receiver_map_zoom(delta, GLOBE_FINE_ZOOM_FACTOR)
+            detail = f"GLOBE  {picker_map_zoom_target:.2f}×"
+        elif context[0] == "scan":
+            detail = zoom_workspace(seek_view.long_view, "scan", delta)
+        elif context[0] == "adsb":
+            detail = zoom_workspace(adsb_workspace, "adsb", delta)
+        else:
+            detail = zoom_workspace(vhf_workspace, "vhf", delta)
+        if detail is None:
             return
         wake_controls()
-        zoom_osd_until = zoom_unavailable_osd_until = encoder_zoom_osd_until = 0.0
-        volume_osd_until = 0.0
+        zoom_osd_until = volume_osd_until = 0.0
         encoder_zoom_osd_title = "ZOOM IN" if delta > 0 else "ZOOM OUT"
-        notice_until = time.monotonic() + args.zoom_osd_seconds
-        if not zoom_blocking_screen_open() and not shared_keyboard_open():
-            # Match the foreground workspace order; never fall through to RF.
-            if seek_view.open:
-                detail = zoom_workspace(seek_view.long_view, "scan", delta)
-            elif vhf_workspace.open:
-                detail = zoom_workspace(vhf_workspace, "vhf", delta)
-            elif adsb_workspace.open:
-                detail = zoom_workspace(adsb_workspace, "adsb", delta)
-            elif picker_open:
-                detail = None
-                if picker_map_open and not search_open:
-                    change_receiver_map_zoom(delta, GLOBE_FINE_ZOOM_FACTOR)
-                    detail = f"GLOBE  {picker_map_zoom_target:.2f}×"
-            elif (home_screen_visible() and not wf_texture.history.reviewing
-                  and (state.waterfall_enabled_snapshot() or state.spectrum_snapshot()[0])):
-                detail = change_home_encoder_zoom(delta)
-            else:
-                detail = None
-            if detail is not None:
-                encoder_zoom_osd_detail = detail
-                encoder_zoom_osd_context = encoder_zoom_context()
-                encoder_zoom_osd_until = notice_until
-                print(f"V4 knob zoom {encoder_zoom_osd_title} steps={delta} {detail}", flush=True)
-                return
-        zoom_unavailable_osd_until = notice_until
-        web_apps.publish_encoder_notice("ZOOM", "Not available on this screen", args.zoom_osd_seconds)
+        encoder_zoom_osd_detail = detail
+        encoder_zoom_osd_context = context
+        encoder_zoom_osd_until = time.monotonic() + args.zoom_osd_seconds
+        print(f"V4 knob zoom {encoder_zoom_osd_title} steps={delta} {detail}", flush=True)
 
     def rail_relocation_active():
         if power_control.open:
@@ -28029,7 +28010,7 @@ def main():
         nonlocal inertia_velocity_khz_s, inertia_active, anim_start
         nonlocal network_panel_open, cpu_utilization_graph_open, fmdx_disclaimer_open
         nonlocal volume_osd_until, volume_osd_title, zoom_osd_until
-        nonlocal encoder_zoom_osd_until, zoom_unavailable_osd_until
+        nonlocal encoder_zoom_osd_until
         if role == "ptt":
             print("V4 button ptt unassigned", flush=True)
             return
@@ -28041,7 +28022,7 @@ def main():
             wake_controls()
             volume_osd_until = 0.0 if muted else time.monotonic() + args.zoom_osd_seconds
             volume_osd_title = "MUTE" if muted else "UNMUTE"
-            zoom_osd_until = encoder_zoom_osd_until = zoom_unavailable_osd_until = 0.0
+            zoom_osd_until = encoder_zoom_osd_until = 0.0
             print(f"V4 button mute {muted}", flush=True)
             return
         # Keep text entry and external application ownership intact.
@@ -28135,7 +28116,7 @@ def main():
                             audio_volume = args.output_volume = applied_volume
                             volume_osd_until = time.monotonic() + args.zoom_osd_seconds
                             volume_osd_title = "VOLUME"
-                            zoom_osd_until = encoder_zoom_osd_until = zoom_unavailable_osd_until = 0.0
+                            zoom_osd_until = encoder_zoom_osd_until = 0.0
                             volume_detail = (f"{round(applied_volume * 100)}%"
                                              if applied_volume > MAIN_VOLUME_MUTE_THRESHOLD else "MUTED  0%")
                             web_apps.publish_encoder_notice("VOLUME", volume_detail, args.zoom_osd_seconds)
@@ -33203,9 +33184,6 @@ def main():
                                               state.receiver_type_snapshot(), encoder_alpha)
                 else:
                     draw_web_app_notice_osd(text_cache, (encoder_zoom_osd_title, encoder_zoom_osd_detail), encoder_alpha)
-            if zoom_unavailable_osd_until > now:
-                draw_web_app_notice_osd(text_cache, ("ZOOM", "Not available on this screen"),
-                                        green_osd_alpha(zoom_unavailable_osd_until - now, args.zoom_osd_seconds))
             if muted_rf_notice_visible() and state.audio_controls_snapshot()[0].get("mute", False):
                 draw_muted_waterfall_badge(text_cache, touch_enabled=mute_badge_touch_enabled)
             elif volume_osd_until > now and not state.audio_controls_snapshot()[0].get("mute", False):

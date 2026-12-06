@@ -123,16 +123,23 @@ class ADSBWorkspace(DecoderStyle, AirspaceDashboard, SSTVWorkspace):
         self.scale=max(MAP_ZOOM_MIN,min(MAP_ZOOM_MAX,self.scale*factor))
         self.centered=True
 
-    def zoom_knob(self, steps):
-        """Use the visible ADS-B view's existing +/- zoom behavior."""
-        if not self.open or not steps:
-            return False
-        if (self.radio_info and self.radio_info.open) or (self.dongles and self.dongles.open):
-            return False
+    def zoom_target(self):
+        """Find the map associated with the current view or its open menu."""
+        if not self.open:
+            return None
         screen = self.current_screen()
+        if screen in ('map', 'coverage'):
+            return screen
+        if screen in ('history_window', 'options', 'settings', 'usb'):
+            return next((page for page in reversed(self.navigation) if page in ('map', 'coverage')), None)
+        return None
+
+    def zoom_knob(self, steps):
+        """Use the active ADS-B map's existing +/- zoom behavior."""
+        if not steps:
+            return False
+        screen = self.zoom_target()
         if screen == 'coverage':
-            if self.coverage_view.window_open:
-                return False
             self.coverage_view.action('coverage_zoom', .25 * steps)
         elif screen == 'map':
             # Saturate large batches without overflowing exponentiation.

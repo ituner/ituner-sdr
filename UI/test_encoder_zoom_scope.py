@@ -7,17 +7,25 @@ import unittest
 from unittest.mock import Mock
 
 import kiwi_gl_display as ui
-from encoder_zoom import ContinuousHomeZoom, zoom_factor, zoom_workspace
+from encoder_zoom import ContinuousHomeZoom, workspace_zoom_context, zoom_factor, zoom_workspace
 
 
 class EncoderZoomScopeTests(unittest.TestCase):
+    home_menus = {
+        'menu_open', 'settings_menu_open', 'digital_menu_open', 'radio_setup_open',
+        'audio_panel_open', 'display_setup_open', 'filter_drawer_open', 'receiver_home_panel_open',
+        'fan_curve_panel_open', 'frequency_drawer_open', 'compact_font_review_open',
+        'network_panel_open', 'tests_panel_open', 'asr_panel_open', 'band_navigation_open',
+        'filter_panel_open', 'cpu_utilization_graph_open', 'audio_transport_graph_open',
+    }
+
     @classmethod
     def setUpClass(cls):
         tree = ast.parse(Path(__file__).with_name('kiwi_gl_display.py').read_text())
         cls.nodes = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
 
     def setUp(self):
-        names = ('zoom_blocking_screen_open', 'home_screen_visible',
+        names = ('home_screen_blocked', 'home_screen_visible',
                  'encoder_zoom_context', 'encoder_zoom_feedback_visible', 'apply_encoder_zoom',
                  'change_receiver_map_zoom')
         nodes = [copy.deepcopy(self.nodes[name]) for name in names]
@@ -29,15 +37,17 @@ class EncoderZoomScopeTests(unittest.TestCase):
             scope[name] = NS(open=False)
         scope.update(usb_popup=NS(visible=lambda: False), web_apps=NS(blocks_touch=False, publish_encoder_notice=Mock()),
                      LCD_800_MODE=True, LCD_RADIO_DRAWER_PROGRESS=0, picker_open=False, picker_map_open=False,
+                     fmdx_shared_prompt_open=False,
                      shared_keyboard_open=lambda: False, wake_controls=Mock(), change_zoom=Mock(), change_home_encoder_zoom=Mock(return_value="HOME  10 kHz"),
                      args=NS(zoom_osd_seconds=1.8), time=NS(monotonic=lambda: 100),
                      state=NS(waterfall_enabled_snapshot=lambda: True, spectrum_snapshot=lambda: (False,)),
-                     zoom_workspace=zoom_workspace, zoom_factor=zoom_factor, clamp=lambda x, a, b: max(a, min(b, x)),
+                     workspace_zoom_context=workspace_zoom_context, zoom_workspace=zoom_workspace,
+                     zoom_factor=zoom_factor, clamp=lambda x, a, b: max(a, min(b, x)),
                      RADIOGARDEN_ZOOM_TAP_FACTOR=ui.RADIOGARDEN_ZOOM_TAP_FACTOR,
                      GLOBE_FINE_ZOOM_FACTOR=ui.GLOBE_FINE_ZOOM_FACTOR,
                      receiver_map_zoom_scale=ui.receiver_map_zoom_scale,
                      picker_map_zoom_target=None, picker_map_lock_target=None, picker_map_scale=1, search_open=False,
-                     encoder_zoom_osd_context=None, volume_osd_until=105)
+                     encoder_zoom_osd_context=None, encoder_zoom_osd_until=0, volume_osd_until=105)
         scope['wf_texture'] = NS(history=NS(reviewing=False))
         # Execute the real nested dispatch with a small fake application state.
         class Globals(ast.NodeTransformer):
@@ -88,20 +98,41 @@ class EncoderZoomScopeTests(unittest.TestCase):
         state.set_view.assert_called_once_with(zoom=6)
         self.assertAlmostEqual(scope['animate_to'].call_args.args[1], native * 1.10)
 
-    def test_every_modal_flag_rejects_zoom_without_changing_home(self):
-        for flag in sorted(self.flags):
+    def test_home_menus_pass_zoom_to_the_waterfall(self):
+        for flag in sorted(self.home_menus):
+            with self.subTest(flag=flag):
+                self.scope[flag] = True
+                self.scope['apply_encoder_zoom'](1)
+                self.scope['change_home_encoder_zoom'].assert_called_once_with(1)
+                self.scope['change_home_encoder_zoom'].reset_mock()
+                self.assertEqual(self.scope['encoder_zoom_osd_context'], ('home',))
+                self.assertTrue(self.scope['encoder_zoom_feedback_visible']())
+                self.assertFalse(self.scope['home_screen_visible']())
+                self.scope[flag] = False
+        self.scope['web_apps'].publish_encoder_notice.assert_not_called()
+
+    def test_exclusive_screens_ignore_zoom_silently(self):
+        for flag in sorted(self.flags - self.home_menus):
             with self.subTest(flag=flag):
                 self.scope[flag] = True
                 self.scope['apply_encoder_zoom'](1)
                 self.scope['change_zoom'].assert_not_called()
                 self.scope['change_home_encoder_zoom'].assert_not_called()
                 self.assertFalse(self.scope['home_screen_visible']())
-                self.assertEqual(self.scope['zoom_unavailable_osd_until'], 101.8)
+                self.assertEqual(self.scope['encoder_zoom_osd_until'], 0)
                 self.scope[flag] = False
+        self.scope['web_apps'].publish_encoder_notice.assert_not_called()
+
+    def test_mode_drawer_animation_and_theme_menu_keep_underlying_zoom(self):
+        self.scope['LCD_RADIO_DRAWER_PROGRESS'] = .5
+        self.scope['theme_editor'].open = True
+        self.scope['apply_encoder_zoom'](-1)
+        self.scope['change_home_encoder_zoom'].assert_called_once_with(-1)
+        self.assertTrue(self.scope['encoder_zoom_feedback_visible']())
 
     def test_keyboard_external_browser_and_usb_notice_block_hidden_maps(self):
         self.scope.update(picker_open=True, picker_map_open=True)
-        for target, attr in ((self.scope['theme_editor'], 'open'), (self.scope['web_apps'], 'blocks_touch')):
+        for target, attr in ((self.scope['power_control'], 'open'), (self.scope['web_apps'], 'blocks_touch')):
             setattr(target, attr, True)
             self.scope['apply_encoder_zoom'](1)
             self.assertIsNone(self.scope['picker_map_zoom_target'])
@@ -114,9 +145,10 @@ class EncoderZoomScopeTests(unittest.TestCase):
         self.scope['usb_popup'].visible = lambda: True
         self.scope['apply_encoder_zoom'](1)
         self.assertIsNone(self.scope['picker_map_zoom_target'])
+        self.scope['web_apps'].publish_encoder_notice.assert_not_called()
 
     def test_receiver_globe_zoom_accumulates_without_changing_rf(self):
-        self.scope.update(picker_open=True, picker_map_open=True)
+        self.scope.update(picker_open=True, picker_map_open=True, audio_panel_open=True)
         self.scope['apply_encoder_zoom'](2)
         self.scope['apply_encoder_zoom'](1)
         self.assertAlmostEqual(self.scope['picker_map_zoom_target'], ui.GLOBE_FINE_ZOOM_FACTOR ** 3)
@@ -144,64 +176,71 @@ class EncoderZoomScopeTests(unittest.TestCase):
         self.scope['state'].waterfall_enabled_snapshot = lambda: False
         self.scope['apply_encoder_zoom'](1)
         self.scope['change_zoom'].assert_not_called()
-        self.assertEqual(self.scope['web_apps'].publish_encoder_notice.call_count, 2)
+        self.scope['web_apps'].publish_encoder_notice.assert_not_called()
+        self.scope['change_home_encoder_zoom'].assert_not_called()
+        self.scope['wake_controls'].assert_not_called()
 
     def test_history_review_does_not_zoom_the_hidden_live_receiver(self):
         self.scope['wf_texture'].history.reviewing = True
         self.scope['apply_encoder_zoom'](1)
         self.scope['change_zoom'].assert_not_called()
-        self.scope['web_apps'].publish_encoder_notice.assert_called_once()
+        self.scope['web_apps'].publish_encoder_notice.assert_not_called()
+        self.scope['change_home_encoder_zoom'].assert_not_called()
 
     def test_adsb_feedback_expires_on_page_change(self):
-        workspace = NS(open=True, current_screen=lambda: 'map', scale=2,
-                       zoom_knob=Mock(return_value=True), coverage_open=False)
+        workspace = NS(open=True, zoom_target=lambda: 'map', scale=2,
+                       zoom_knob=Mock(return_value=True))
         self.scope['adsb_workspace'] = workspace
         self.scope['apply_encoder_zoom'](-1)
         workspace.zoom_knob.assert_called_once_with(-1)
         self.scope['change_zoom'].assert_not_called()
         self.assertTrue(self.scope['encoder_zoom_feedback_visible']())
-        workspace.current_screen = lambda: 'settings'
+        workspace.zoom_target = lambda: None
         self.assertFalse(self.scope['encoder_zoom_feedback_visible']())
         workspace.zoom_knob.return_value = False
         self.scope['apply_encoder_zoom'](1)
-        self.assertEqual(workspace.zoom_knob.call_count, 2)
+        self.assertEqual(workspace.zoom_knob.call_count, 1)
         self.scope['change_zoom'].assert_not_called()
-        self.assertGreater(self.scope['zoom_unavailable_osd_until'], 100)
+        self.scope['web_apps'].publish_encoder_notice.assert_not_called()
 
 
 class WorkspaceZoomTests(unittest.TestCase):
     def test_adsb_feedback_uses_existing_workspace_zoom(self):
-        workspace = NS(current_screen=lambda: 'coverage', coverage_view=NS(zoom=1.5),
+        workspace = NS(zoom_target=lambda: 'coverage', coverage_view=NS(zoom=1.5),
                        zoom_knob=Mock(return_value=True))
         self.assertEqual(zoom_workspace(workspace, 'adsb', 2), 'COVERAGE  150.0%')
         workspace.zoom_knob.assert_called_once_with(2)
         workspace.zoom_knob.return_value = False
         self.assertIsNone(zoom_workspace(workspace, 'adsb', 1))
 
-    def test_vhf_zoom_operates_only_visible_map(self):
+    def test_vhf_zoom_uses_map_under_settings_but_skips_data_or_entry(self):
         workspace = NS(dongles=NS(open=False), mode='ais', view='map', overlay=None,
                        map=NS(zoom=Mock(), scale=5))
         self.assertIn('AIS MAP', zoom_workspace(workspace, 'vhf', 1))
         workspace.map.zoom.assert_called_once_with(1.10)
-        for field, value in (('view', 'data'), ('overlay', 'settings')):
+        workspace.overlay = 'profiles'
+        self.assertIn('AIS MAP', zoom_workspace(workspace, 'vhf', 1))
+        for field, value in (('view', 'data'), ('overlay', 'number')):
             before = getattr(workspace, field)
             setattr(workspace, field, value)
             self.assertIsNone(zoom_workspace(workspace, 'vhf', 1))
             setattr(workspace, field, before)
-        self.assertEqual(workspace.map.zoom.call_count, 1)
+        self.assertEqual(workspace.map.zoom.call_count, 2)
 
     def test_spectrum_only_zoomable_charts_accept_zoom(self):
         spectrum = NS(overlay=None, screen='survey', view=(1e6, 2e6), state={'settings': {'low': 1e6}}, zoom=Mock())
         workspace = NS(dongles=NS(open=False), mode='spectrum', spectrum=spectrum)
         self.assertIn('SPECTRUM', zoom_workspace(workspace, 'vhf', 2))
         spectrum.zoom.assert_called_once_with(1 / 1.10 ** 2)
+        spectrum.overlay = 'settings'
+        self.assertIn('SPECTRUM', zoom_workspace(workspace, 'vhf', 1))
         for screen in ('signals', 'watch', 'tools', 'reports'):
             spectrum.screen = screen
             self.assertIsNone(zoom_workspace(workspace, 'vhf', 1))
         spectrum.screen = 'survey'
         spectrum.overlay = 'label'
         self.assertIsNone(zoom_workspace(workspace, 'vhf', 1))
-        self.assertEqual(spectrum.zoom.call_count, 1)
+        self.assertEqual(spectrum.zoom.call_count, 2)
 
     def test_scan_history_zooms_plot_center_but_setup_and_keyboard_do_not(self):
         view = NS(open=True, page='history', keyboard=False, plot_box=lambda: (20, 100, 1200, 650), zoom_at=Mock(), zoom=2)

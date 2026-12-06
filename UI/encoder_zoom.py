@@ -1,4 +1,4 @@
-"""Apply physical zoom only to a workspace's visible, zoomable content."""
+"""Route physical zoom to the active plots and maps, including under menus."""
 
 
 def zoom_factor(steps):
@@ -31,39 +31,43 @@ class ContinuousHomeZoom:
         return source_level, target
 
 
+def workspace_zoom_context(workspace, kind):
+    if kind == "scan":
+        if workspace is not None and workspace.open and workspace.page == "history" and not workspace.keyboard:
+            return ("scan", "history")
+    elif kind == "adsb":
+        target = workspace.zoom_target()
+        if target is not None:
+            return ("adsb", target)
+    elif kind == "vhf" and workspace.mode == "spectrum":
+        view = workspace.spectrum
+        if (view.overlay not in ("label", "number") and view.screen in ("survey", "activity", "compare")
+                and view.view and view.state.get("data", {}).get("settings", view.state.get("settings", {}))):
+            return ("spectrum", view.screen)
+    elif kind == "vhf" and workspace.view == "map" and workspace.overlay not in ("number", "image"):
+        return ("vhf", workspace.mode, "map")
+    return None
+
+
 def zoom_workspace(workspace, kind, steps):
-    """Return feedback after a supported action, or None without changing state."""
+    """Return feedback for a supported action."""
     steps = max(-100, min(100, int(steps)))
-    if not steps:
+    if not steps or (context := workspace_zoom_context(workspace, kind)) is None:
         return None
     factor = zoom_factor(steps)
     if kind == "scan":
-        if workspace is None or not workspace.open or workspace.page != "history" or workspace.keyboard:
-            return None
         left, _top, right, _bottom = workspace.plot_box()
         workspace.zoom_at(factor, (left + right) / 2)
         return f"SCAN HISTORY  {workspace.zoom:.2f}×"
     if kind == "adsb":
         if not workspace.zoom_knob(steps):
             return None
-        if workspace.current_screen() == "coverage":
+        if context[1] == "coverage":
             return f"COVERAGE  {workspace.coverage_view.zoom:.1%}"
         return f"ADS-B MAP  {workspace.scale:.2f}×"
-    if kind == "vhf":
-        if workspace.dongles.open:
-            return None
-        if workspace.mode == "spectrum":
-            view = workspace.spectrum
-            if (view.overlay or view.screen not in ("survey", "activity", "compare")
-                    or not view.view):
-                return None
-            config = view.state.get("data", {}).get("settings", view.state.get("settings", {}))
-            if not config:
-                return None
-            view.zoom(1 / factor)
-            return f"SPECTRUM  {(view.view[1] - view.view[0]) / 1e6:g} MHz"
-        if workspace.view != "map" or workspace.overlay:
-            return None
-        workspace.map.zoom(factor)
-        return f"{workspace.mode.upper()} MAP  {workspace.map.scale:.2f}×"
-    return None
+    if context[0] == "spectrum":
+        view = workspace.spectrum
+        view.zoom(1 / factor)
+        return f"SPECTRUM  {(view.view[1] - view.view[0]) / 1e6:g} MHz"
+    workspace.map.zoom(factor)
+    return f"{workspace.mode.upper()} MAP  {workspace.map.scale:.2f}×"

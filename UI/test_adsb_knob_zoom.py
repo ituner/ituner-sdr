@@ -1,4 +1,4 @@
-"""Physical zoom uses visible ADS-B controls without retuning the hidden radio."""
+"""Physical zoom stays with the active ADS-B map through its menus."""
 from types import SimpleNamespace
 import threading
 import unittest
@@ -15,12 +15,14 @@ class WorkspaceZoomTests(unittest.TestCase):
         self.w.radio_info = self.w.dongles = None
         self.w.scale = 5.0
         self.w.centered = False
+        self.w.navigation = []
         for _, flag in self.w.screen_flags():
             setattr(self.w, flag, False)
         self.w.coverage_view = CoverageTouch.__new__(CoverageTouch)
         self.w.coverage_view.zoom = 1.0
         self.w.coverage_view.window_open = False
         self.w.coverage_view.wake = threading.Event()
+        self.w.coverage_view.worker = object()
 
     def test_map_clicks_match_buttons_and_reverse(self):
         self.assertTrue(self.w.zoom_knob(2))
@@ -47,24 +49,35 @@ class WorkspaceZoomTests(unittest.TestCase):
         self.assertEqual(self.w.coverage_view.zoom, .5)
         self.assertEqual(self.w.scale, 5)
 
-    def test_nonzoom_pages_and_popups_do_not_change_hidden_views(self):
-        for _, flag in self.w.screen_flags():
-            if flag == 'coverage_open':
-                continue
-            setattr(self.w, flag, True)
-            self.assertFalse(self.w.zoom_knob(1), flag)
-            setattr(self.w, flag, False)
+    def test_settings_and_options_route_to_map_or_coverage(self):
+        self.w.navigate('options')
+        self.assertEqual(self.w.zoom_target(), 'map')
+        self.assertTrue(self.w.zoom_knob(1))
+        self.assertEqual(self.w.scale, 8)
+        self.w.navigate('coverage')
+        self.w.navigate('settings')
+        self.assertEqual(self.w.zoom_target(), 'coverage')
+        self.assertTrue(self.w.zoom_knob(1))
+        self.assertEqual(self.w.coverage_view.zoom, 1.25)
+        self.assertEqual(self.w.scale, 8)
+
+    def test_popups_keep_their_underlying_zoom(self):
         self.w.coverage_open = True
         self.w.coverage_view.window_open = True
-        self.assertFalse(self.w.zoom_knob(1))
+        self.assertTrue(self.w.zoom_knob(1))
         self.w.coverage_open = False
         self.w.radio_info = SimpleNamespace(open=True)
-        self.assertFalse(self.w.zoom_knob(1))
+        self.assertTrue(self.w.zoom_knob(1))
         self.w.radio_info = None
         self.w.dongles = SimpleNamespace(open=True)
+        self.assertTrue(self.w.zoom_knob(-1))
+        self.assertAlmostEqual(self.w.scale, 5)
+        self.assertEqual(self.w.coverage_view.zoom, 1.25)
+
+    def test_traffic_page_has_no_zoom_target(self):
+        self.w.navigate('traffic')
         self.assertFalse(self.w.zoom_knob(1))
         self.assertEqual(self.w.scale, 5)
-        self.assertEqual(self.w.coverage_view.zoom, 1)
 
     def test_closed_workspace_ignores_input(self):
         self.w.open = False
