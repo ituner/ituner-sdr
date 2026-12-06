@@ -72,13 +72,13 @@ class PacingTests(unittest.TestCase):
         key = receiver_key(endpoint)
         self.assertEqual(self.policy.rate(key), 5)
         self.policy.set_trusted(key, True)
-        self.assertEqual(CommandPolicy(self.policy.path).rate(key), 50)
+        self.assertEqual(CommandPolicy(self.policy.path).rate(key), 25)
         self.assertEqual(self.policy.rate(receiver_key('http://different.example')), 5)
         for i in range(3):
             s.send_text(f'SET mod=am freq={i}')
             self.wait_count(i+1)
         intervals = [self.log[i+1][0]-self.log[i][0] for i in range(2)]
-        self.assertTrue(all(.019 <= gap < .15 for gap in intervals), intervals)
+        self.assertTrue(all(.039 <= gap < .15 for gap in intervals), intervals)
         self.policy.set_trusted(key, False)
         s.send_text('SET mod=am freq=4')
         self.wait_count(4)
@@ -116,35 +116,57 @@ class PacingTests(unittest.TestCase):
 
     def test_independent_profile_sliders_and_persistence(self):
         key = receiver_key('http://radio.example:8073')
-        self.policy.set_profile_rate('public', 37)
-        self.policy.set_profile_rate('local', 82)
-        self.assertEqual(self.policy.rate(key), 37)
+        self.policy.set_profile_rate('public', 7)
+        self.policy.set_profile_rate('local', 38)
+        self.assertEqual(self.policy.rate(key), 7)
         self.policy.set_trusted(key, True)
-        self.assertEqual(self.policy.rate(key), 82)
+        self.assertEqual(self.policy.rate(key), 38)
         restored = CommandPolicy(self.policy.path)
-        self.assertEqual(restored.profile_rate('public'), 37)
-        self.assertEqual(restored.rate(key), 82)
+        self.assertEqual(restored.profile_rate('public'), 7)
+        self.assertEqual(restored.rate(key), 38)
         self.policy.set_trusted(key, False)
-        self.assertEqual(self.policy.rate(key), 37)
-        for profile in ('public', 'local'):
+        self.assertEqual(self.policy.rate(key), 7)
+        for profile, maximum in (('public', 10), ('local', 50)):
             self.policy.set_profile_rate(profile, 200)
-            self.assertEqual(self.policy.profile_rate(profile), 100)
+            self.assertEqual(self.policy.profile_rate(profile), maximum)
             self.policy.set_profile_rate(profile, 0)
             self.assertEqual(self.policy.profile_rate(profile), 1)
 
     def test_slider_preview_and_release_save(self):
         self.policy.set_profile_rate('public', 7)
         self.policy.set_profile_rate('public', 91, persist=False)
-        self.assertEqual(self.policy.profile_rate('public'), 91)
+        self.assertEqual(self.policy.profile_rate('public'), 10)
         self.assertEqual(CommandPolicy(self.policy.path).profile_rate('public'), 7)
         self.policy.set_profile_rate('public', 91, persist=True)
-        self.assertEqual(CommandPolicy(self.policy.path).profile_rate('public'), 91)
+        self.assertEqual(CommandPolicy(self.policy.path).profile_rate('public'), 10)
 
     def test_legacy_settings_keep_trust_and_default_profiles(self):
         self.policy.path.write_text(json.dumps({'trusted_local': ['local:8073'], 'rates': {'local:8073': 17}}))
         restored = CommandPolicy(self.policy.path)
-        self.assertEqual(restored.rate('local:8073'), 50)
+        self.assertEqual(restored.rate('local:8073'), 25)
         self.assertEqual(restored.rate('public:8073'), 5)
+
+    def test_stored_overrides_cannot_exceed_profile_caps(self):
+        self.policy.path.write_text(json.dumps({'trusted_local': ['local:8073'],
+                                                'profile_rates': {'public': 100, 'local': 100}}))
+        restored = CommandPolicy(self.policy.path)
+        self.assertEqual(restored.rate('public:8073'), 10)
+        self.assertEqual(restored.rate('local:8073'), 50)
+
+    def test_maximum_enforced_across_audio_and_waterfall(self):
+        for profile, minimum_interval in (('public', .099), ('local', .019)):
+            with self.subTest(profile=profile):
+                endpoint = f'http://{profile}.example:8073'
+                self.policy.set_profile_rate(profile, 100)
+                if profile == 'local':
+                    self.policy.set_trusted(receiver_key(endpoint), True)
+                start = len(self.log)
+                for i in range(4):
+                    s = self.socket(endpoint=endpoint)
+                    s.send_text(f'SET mod=am freq={i}' if i % 2 else f'SET zoom=4 cf={i}')
+                self.wait_count(start + 4)
+                times = [stamp for stamp, _ in self.log[start:]]
+                self.assertTrue(all(b - a >= minimum_interval for a, b in zip(times, times[1:])), times)
 
     def test_lower_rate_applies_to_queued_commands(self):
         s = self.socket()

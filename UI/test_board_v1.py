@@ -425,6 +425,15 @@ class BoardLayoutTests(unittest.TestCase):
         self.assertEqual(ui.audio_denoise_level_at_x(ui.AUDIO_DENOISE_BOX[2]),
                          ui.kiwi.DENOISE_MAX)
 
+    def test_optical_tuning_sliders_show_profile_defaults_and_caps(self):
+        with (patch.object(ui, 'draw_logical_rect'), patch.object(ui, 'draw_text'),
+              patch.object(ui, 'draw_section_divider'), patch.object(ui, 'draw_lcd_drawer_heading'),
+              patch.object(ui, 'draw_styled_text_button'),
+              patch.object(ui, 'draw_lcd_audio_slider_tile') as slider):
+            ui.draw_optical_tuning_controls(object(), 'auto', 'normal', 1)
+        self.assertEqual([entry.args[2:] for entry in slider.call_args_list],
+                         [('PUBLIC', 4, 9, '5 / SEC'), ('LOCAL', 24, 49, '25 / SEC')])
+
     def test_scope_drag_requires_a_held_vertical_move(self):
         self.assertFalse(ui.scope_hold_drag_ready(0.2, 0, 80, 10))
         self.assertFalse(ui.scope_hold_drag_ready(0.6, 80, 10, 10))

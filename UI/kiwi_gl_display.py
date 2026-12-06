@@ -268,6 +268,7 @@ from smeter_styles import (METER_STYLES, DEFAULT_METER_STYLE, SKIN_ASSET_DIR, SK
                           aviation_image_box, aviation_needle_segment, needle_point,
                           BAKELITE_CALIBRATION, bakelite_image_box, bakelite_point, bakelite_needle_segment)
 from am_carrier import MIN_CARRIER_ZOOM, CarrierSearch, carrier_available, rf_view_center_hz
+from receiver_command_pacing import PROFILE_DEFAULT_RATES, PROFILE_MAX_RATES
 from smart_seek_catalogue import SmartSeekCatalogue
 from smart_seek_waterfall import SeekWaterfall
 from waterfall_levels import AutoWaterfallLevels
@@ -635,9 +636,8 @@ LCD_DRAWER_IDLE_CLOSE_SECONDS = 5.0 * 60.0
 # VFO audio path retains its faster cadence for receivers that need it.
 KIWI_SND_KEEPALIVE_SECONDS = 5.0
 # Touch may generate far more events than a public Kiwi receiver can use.
-# The stream workers coalesce those events and transmit only the current
-# position at this cadence. Twenty-five updates/sec is visually continuous at
-# the 24 fps display cadence while leaving time for the audio and W/F sockets.
+# The stream workers submit at most 25 targets per second each. The receiver
+# command queue enforces the shared wire limit for audio and waterfall.
 LIVE_TUNE_MIN_INTERVAL_SECONDS = 0.040
 # A centre frequency exactly at 30 MHz makes the requested W/F span exceed
 # the edge of the Kiwi passband on several receivers. Keep live tuning one
@@ -5160,7 +5160,6 @@ class SharedState:
         self.smeter_peak_last_decay_t = 0.0
         self.view_generation = 0
         self.server_generation = 0
-        self.live_tune_rate_hz = round(1.0 / LIVE_TUNE_MIN_INTERVAL_SECONDS)
         self.wf_floor = float(wf_floor)
         self.wf_ceil = float(wf_ceil)
         self.wf_speed = clamp(int(wf_speed), 1, WATERFALL_MAX_SPEED)
@@ -5637,15 +5636,6 @@ class SharedState:
     def waterfall_view_center_snapshot(self):
         with self.lock:
             return self.wf_view_center_khz
-
-    def tune_rate_snapshot(self):
-        with self.lock:
-            return self.live_tune_rate_hz
-
-    def set_tune_rate(self, rate_hz):
-        with self.lock:
-            self.live_tune_rate_hz = int(clamp(int(rate_hz), 1, 100))
-            return self.live_tune_rate_hz
 
     def set_server(self, server, zoom=None, receiver_type=None):
         """Switch receiver without inheriting that receiver's demodulator default.
@@ -15389,7 +15379,7 @@ def draw_dj_tune_panel(text_cache, origin_khz, current_khz, step_hz, range_khz, 
     draw_logical_line(marker_x, ty0 + 5, marker_x, ty1 - 5, (244, 224, 151, 255), 3)
     draw_dj_control(text_cache, DJ_STEP_BOX, "STEP", f"{step_hz} Hz", step_hz == 100)
     draw_dj_control(text_cache, DJ_RANGE_BOX, "RANGE", f"+/-{range_khz:.1f} kHz")
-    draw_dj_control(text_cache, DJ_RATE_BOX, "LINK RATE", f"{link_rate_hz} Hz", link_rate_hz != 50)
+    draw_dj_control(text_cache, DJ_RATE_BOX, "LINK RATE", f"{link_rate_hz} Hz")
     draw_dj_control(text_cache, DJ_RETURN_BOX, "RETURN", sdr_ui.format_freq(origin_khz))
 
 
@@ -18471,7 +18461,10 @@ def optical_tuning_action_at(x, y):
     return next((key for key, box in optical_tuning_control_boxes().items() if contains(box, x, y)), None)
 
 
-def draw_optical_tuning_controls(text_cache, mode, sensitivity, effective_hz, fmdx=False, command_rate=5, trusted_local=False, public_rate=5, local_rate=50):
+def draw_optical_tuning_controls(text_cache, mode, sensitivity, effective_hz, fmdx=False,
+                                 command_rate=PROFILE_DEFAULT_RATES['public'], trusted_local=False,
+                                 public_rate=PROFILE_DEFAULT_RATES['public'],
+                                 local_rate=PROFILE_DEFAULT_RATES['local']):
     x0, y0, x1, y1 = optical_tuning_panel_box()
     palette = APP_UI_STYLE.palette
     draw_logical_rect(x0, y0, x1, y1, palette.sidebar)
@@ -18486,10 +18479,11 @@ def draw_optical_tuning_controls(text_cache, mode, sensitivity, effective_hz, fm
             draw_styled_text_button(text_cache, box, label, size=14, active=trusted_local)
             continue
         if key in ("rate_public", "rate_local"):
-            rate = public_rate if key == "rate_public" else local_rate
-            draw_lcd_audio_slider_tile(text_cache, box,
-                "PUBLIC" if key == "rate_public" else "LOCAL", rate - 1, 99,
-                f"{rate} / SEC", active=(key == "rate_local") == trusted_local, roomy=True)
+            profile = key.removeprefix("rate_")
+            rate = public_rate if profile == "public" else local_rate
+            draw_lcd_audio_slider_tile(text_cache, box, profile.upper(), rate - 1,
+                PROFILE_MAX_RATES[profile] - 1, f"{rate} / SEC",
+                active=(profile == "local") == trusted_local, roomy=True)
             continue
         active = (key == mode) if key in ("auto", "manual") else (key == sensitivity)
         draw_styled_text_button(text_cache, box, key.upper(), size=14, active=active)
@@ -18501,7 +18495,8 @@ def draw_optical_tuning_controls(text_cache, mode, sensitivity, effective_hz, fm
               13, False, False, "lm", family=APP_UI_STYLE.button.font_family)
     draw_section_divider(10, 236, x1-10)
     draw_lcd_drawer_heading(text_cache, 14, 250, "COMMAND RATE")
-    draw_text(text_cache, 14, 470, "1–100 / sec · shared profiles", palette.secondary_text,
+    rate_limits = f"PUBLIC 1–{PROFILE_MAX_RATES['public']} · LOCAL 1–{PROFILE_MAX_RATES['local']}"
+    draw_text(text_cache, 14, 470, rate_limits, palette.secondary_text,
               13, False, False, "lm", family=APP_UI_STYLE.button.font_family)
 
 
@@ -24220,7 +24215,6 @@ def snd_meter_worker(
                             f"gl HF Enhance loading in background ({HF_ENHANCE_PRESETS[hf_enhance_level]})",
                             flush=True,
                         )
-                live_tune_interval = 1.0 / state.tune_rate_snapshot()
                 # The first connection is already for the current server.
                 # Do not immediately close it before the Kiwi setup exchange:
                 # several public receivers rate-limit that needless reconnect.
@@ -24246,7 +24240,7 @@ def snd_meter_worker(
                     seen_radio_generation = radio_generation
                     seen_audio_generation = audio_generation
                     seen_remote_audio_controls = remote_audio_controls_key(audio_controls)
-                    next_view_send_at = now_monotonic + live_tune_interval
+                    next_view_send_at = now_monotonic + LIVE_TUNE_MIN_INTERVAL_SECONDS
 
                 # Receiving PCM does not refresh Kiwi's *client* protocol
                 # keepalive. Its server closes a remote sound connection at
@@ -24297,7 +24291,7 @@ def snd_meter_worker(
                         seen_radio_generation = radio_generation
                         seen_audio_generation = audio_generation
                         seen_remote_audio_controls = remote_audio_controls_key(audio_controls)
-                        next_view_send_at = time.monotonic() + live_tune_interval
+                        next_view_send_at = time.monotonic() + LIVE_TUNE_MIN_INTERVAL_SECONDS
                         print(
                             f"gl snd setup mode={radio_mode} carrier={snd_freq_khz:.3f} view={freq_khz:.3f}",
                             flush=True,
@@ -24560,7 +24554,6 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
                     drain_queue(line_queue)
                     break
                 next_floor, next_ceil, next_speed, next_auto, next_palette, wf_generation = state.waterfall_snapshot()
-                live_tune_interval = 1.0 / state.tune_rate_snapshot()
                 if state.kiwi_session_timestamp_snapshot(seen_server_generation) != session_timestamp:
                     drain_queue(line_queue)
                     break
@@ -24580,7 +24573,7 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
                         kiwi.send_wf_setup(ws, waterfall_center_khz, zoom, wf_speed)
                         sent_freq_khz = waterfall_center_khz
                         sent_kiwi_zoom = next_kiwi_zoom
-                        next_view_send_at = now_monotonic + live_tune_interval
+                        next_view_send_at = now_monotonic + LIVE_TUNE_MIN_INTERVAL_SECONDS
                 if configured and wf_generation != seen_wf_generation:
                     seen_wf_generation = wf_generation
                     previous_speed = wf_speed
@@ -25876,8 +25869,9 @@ def main():
     from receiver_command_pacing import POLICY as command_policy, receiver_key
 
     def apply_receiver_rate_slider(action, x, persist=False):
-        profile = "public" if action == "rate_public" else "local"
-        rate = 1 + round(99 * slider_fraction_at_x(x, optical_tuning_control_boxes()[action]))
+        profile = action.removeprefix("rate_")
+        fraction = slider_fraction_at_x(x, optical_tuning_control_boxes()[action])
+        rate = 1 + round((PROFILE_MAX_RATES[profile] - 1) * fraction)
         try:
             command_policy.set_profile_rate(profile, rate, persist=persist)
         except OSError as exc:
@@ -30132,9 +30126,13 @@ def main():
                                     )
                                     set_test_frequency(dj_current_khz)
                                 elif contains(DJ_RATE_BOX, x, y):
-                                    rate_options = tuple(range(10, 101, 10))
-                                    current_rate = state.tune_rate_snapshot()
-                                    state.set_tune_rate(rate_options[(rate_options.index(current_rate) + 1) % len(rate_options)])
+                                    protocol = receiver_worker_protocol(state.receiver_type_snapshot())
+                                    key = receiver_key(state.snapshot()[0], protocol)
+                                    profile = "local" if command_policy.is_trusted(key) else "public"
+                                    choices = (1, PROFILE_DEFAULT_RATES[profile], PROFILE_MAX_RATES[profile])
+                                    current = command_policy.profile_rate(profile)
+                                    rate = next((choice for choice in choices if choice > current), choices[0])
+                                    command_policy.set_profile_rate(profile, rate, persist=False)
                                 elif contains(DJ_RETURN_BOX, x, y):
                                     restore_dj_origin("return")
                             wake_controls()
@@ -33018,13 +33016,15 @@ def main():
                     wspr_identity_keyboard_mode,
                 )
             if dj_tune_open:
+                protocol = receiver_worker_protocol(state.receiver_type_snapshot())
+                key = receiver_key(state.snapshot()[0], protocol)
                 draw_dj_tune_panel(
                     text_cache,
                     dj_origin_khz,
                     dj_current_khz,
                     dj_step_hz,
                     dj_range_khz,
-                    state.tune_rate_snapshot(),
+                    command_policy.rate(key),
                 )
             if filter_panel_open:
                 draw_filter_setup_panel(text_cache, radio_mode, low_cut, high_cut, filter_custom_width)

@@ -9,6 +9,10 @@ import time
 from urllib.parse import urlparse
 
 
+PROFILE_DEFAULT_RATES = {'public': 5, 'local': 25}
+PROFILE_MAX_RATES = {'public': 10, 'local': 50}
+
+
 def receiver_key(endpoint, protocol='kiwi'):
     value = str(endpoint).replace('owrxs://', 'https://').replace('owrx://', 'http://')
     parsed = urlparse(value if '://' in value else 'http://' + value)
@@ -43,7 +47,7 @@ class CommandPolicy:
         self.path = Path(path) if path else Path.home()/'.config/ituner-sdr/receiver-command-policy.json'
         self.lock = threading.Lock()
         self.budgets = {}
-        self.profile_rates = {'public': 5, 'local': 50}
+        self.profile_rates = dict(PROFILE_DEFAULT_RATES)
         try:
             value = json.loads(self.path.read_text())
             self.trusted = set(value.get('trusted_local', []))
@@ -52,7 +56,7 @@ class CommandPolicy:
                 for profile in self.profile_rates:
                     rate = rates.get(profile)
                     if isinstance(rate, int) and not isinstance(rate, bool):
-                        self.profile_rates[profile] = max(1, min(100, rate))
+                        self.profile_rates[profile] = max(1, min(PROFILE_MAX_RATES[profile], rate))
         except (OSError, ValueError, TypeError, AttributeError):
             self.trusted = set()
 
@@ -90,11 +94,11 @@ class CommandPolicy:
         self._wake(budget)
 
     def set_profile_rate(self, profile, rate, persist=True):
-        if profile not in ('public', 'local'):
+        if profile not in PROFILE_MAX_RATES:
             raise ValueError('Unknown receiver profile')
         with self.lock:
             rates = dict(self.profile_rates)
-            rates[profile] = max(1, min(100, int(rate)))
+            rates[profile] = max(1, min(PROFILE_MAX_RATES[profile], int(rate)))
             if persist:
                 self._save_locked(self.trusted, rates)
             self.profile_rates = rates
