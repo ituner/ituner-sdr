@@ -28124,8 +28124,9 @@ def main():
     if os.environ.get("ITUNER_CM5_BOARD") == "v4" and os.environ.get("ITUNER_CM5_ENCODERS") == "1":
         try:
             from cm5_encoder_input import EncoderReader
-            # Zoom and Volume have a detent at each half-cycle.
-            v4_encoders = EncoderReader(edges_per_step=2)
+            # Zoom and Volume have a detent at each half-cycle. On this board,
+            # the GPIO filter also keeps contact chatter from overrunning the queue.
+            v4_encoders = EncoderReader(debounce_us=200, edges_per_step=2)
         except Exception as exc:
             print(f"V4 encoders unavailable: {exc}", flush=True)
     try:

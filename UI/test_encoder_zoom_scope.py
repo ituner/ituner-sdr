@@ -54,6 +54,14 @@ class EncoderZoomScopeTests(unittest.TestCase):
         self.assertEqual(self.scope['volume_osd_until'], 0)
         self.scope['web_apps'].publish_encoder_notice.assert_not_called()
 
+    def test_v4_mechanical_reader_filters_bounce_and_counts_each_detent(self):
+        constructors = [call for call in ast.walk(self.nodes['main'])
+                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                        and call.func.id == 'EncoderReader']
+        self.assertEqual(len(constructors), 1)
+        self.assertEqual({kw.arg: ast.literal_eval(kw.value) for kw in constructors[0].keywords},
+                         {'debounce_us': 200, 'edges_per_step': 2})
+
     def test_home_handler_crops_every_detent_and_only_changes_integer_source_at_boundary(self):
         node = copy.deepcopy(self.nodes['change_home_encoder_zoom'])
         for index, statement in enumerate(node.body):

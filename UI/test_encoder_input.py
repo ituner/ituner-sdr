@@ -5,8 +5,8 @@ from cm5_encoder_input import Quadrature, DetentQuadrature, EncoderReader
 class DecoderTests(unittest.TestCase):
     def test_half_cycle_reports_each_detent_in_both_directions(self):
         q = Quadrature(0, edges_per_step=2)
-        self.assertEqual([q.feed(s) for s in (2, 3, 1, 0)], [0, 1, 0, 1])
-        self.assertEqual([q.feed(s) for s in (1, 3, 2, 0)], [0, -1, 0, -1])
+        self.assertEqual([q.feed(s) for s in (2, 3, 1, 0) * 15], [0, 1, 0, 1] * 15)
+        self.assertEqual([q.feed(s) for s in (1, 3, 2, 0) * 15], [0, -1, 0, -1] * 15)
 
     def test_half_cycle_bounce_and_mid_detent_resync(self):
         q = Quadrature(2, edges_per_step=2)
@@ -80,7 +80,7 @@ class DetentDecoderTests(unittest.TestCase):
 
     def test_reader_selects_full_detents_only_for_mechanical_inputs(self):
         from types import SimpleNamespace
-        for edges, expected in ((4, DetentQuadrature), (1, Quadrature)):
+        for edges, expected in ((4, DetentQuadrature), (2, Quadrature), (1, Quadrature)):
             reader = EncoderReader.__new__(EncoderReader)
             reader.PAIRS = {'knob': (1, 2)}
             reader._lines = [1, 2]
