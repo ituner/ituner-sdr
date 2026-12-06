@@ -441,6 +441,12 @@ class BoardLayoutTests(unittest.TestCase):
         self.assertTrue(ui.scope_hold_drag_ready(0.6, 4, 35, 10))
         self.assertTrue(ui.scope_hold_drag_ready(0.6, 4, -35, 10))
 
+    def test_slow_waterfall_swipe_disqualifies_scope_resize_before_hold_matures(self):
+        self.assertFalse(ui.scope_hold_moved_early(0.2, 2, -3, 10))
+        self.assertTrue(ui.scope_hold_moved_early(0.3, 2, -7, 10))
+        self.assertFalse(ui.scope_hold_moved_early(0.6, 2, -20, 10))
+        self.assertTrue(ui.scope_hold_drag_ready(0.6, 2, -20, 10))
+
     def test_scope_drag_from_waterfall_uses_relative_motion(self):
         self.assertEqual(ui.scope_height_from_drag(240, 650, 690, 350), 280)
         self.assertEqual(ui.scope_height_from_drag(240, 650, 610, 350), 200)

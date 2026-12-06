@@ -213,32 +213,29 @@ class HistoryDisplayTests(unittest.TestCase):
         self.assertEqual(zoom(values, 40, 80, 0), (0, 0, 2, 4, 0))
         self.assertIs(zoom(values, 40, 80), values)
 
-    def test_live_entry_and_review_back_have_distinct_hit_targets(self):
+    def test_back_touch_is_available_only_in_history(self):
         ui = self.ui
         ui.configure_output(True)
-        x0, y0, x1, y1 = ui.waterfall_history_entry_box()
-        x, y = (x0 + x1) / 2, (y0 + y1) / 2
-        self.assertGreaterEqual(x0, 0)
-        self.assertGreaterEqual(x1 - x0, 48)
-        self.assertIsNone(ui.waterfall_history_action_at(x, y, False, None))
-        self.assertIsNone(ui.waterfall_history_action_at(x, y, True, None, modal_open=True))
-        self.assertEqual(ui.waterfall_history_action_at(x, y, True, None), "waterfall_history_open")
-        self.assertLess(x1, ui.carrier_waterfall_box()[0])
         back = ui.waterfall_history_back_box()
         bx, by = (back[0] + back[2]) / 2, (back[1] + back[3]) / 2
-        boxes = ui.waterfall_timeline_boxes(280)
-        self.assertIsNone(ui.waterfall_history_action_at(bx, by, True, None))
-        self.assertEqual(ui.waterfall_history_action_at(bx, by, False, boxes), "waterfall_history_back")
+        boxes = ui.waterfall_timeline_boxes()
+        self.assertIsNone(ui.waterfall_history_action_at(bx, by, None))
+        self.assertIsNone(ui.waterfall_history_action_at(bx, by, boxes, modal_open=True))
+        self.assertEqual(ui.waterfall_history_action_at(bx, by, boxes), "waterfall_history_back")
 
     def test_timeline_and_audio_own_separate_touch_targets(self):
         ui = self.ui
-        slider, audio = ui.waterfall_timeline_boxes(280)
+        slider, audio = ui.waterfall_timeline_boxes()
+        back = ui.waterfall_history_back_box()
+        self.assertGreater(slider[1], back[3])
+        self.assertLess(slider[3], audio[1])
+        self.assertGreaterEqual(slider[3] - slider[1], ui.LOGICAL_H * .6)
         for box, action in ((slider, "waterfall_history_seek"), (audio, "waterfall_history_audio")):
             x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
             self.assertGreaterEqual(box[3] - box[1], 56)
-            self.assertEqual(ui.waterfall_history_action_at(x, y, False, (slider, audio)), action)
-            self.assertIsNone(ui.waterfall_history_action_at(x, y, True, None))
-            self.assertIsNone(ui.waterfall_history_action_at(x, y, False, (slider, audio), modal_open=True))
+            self.assertEqual(ui.waterfall_history_action_at(x, y, (slider, audio)), action)
+            self.assertIsNone(ui.waterfall_history_action_at(x, y, None))
+            self.assertIsNone(ui.waterfall_history_action_at(x, y, (slider, audio), modal_open=True))
         newest, oldest = ui.waterfall_timeline_track(slider)
         self.assertEqual(ui.waterfall_timeline_age(oldest, slider, 300), 300)
         self.assertEqual(ui.waterfall_timeline_age(newest, slider, 300), 0)

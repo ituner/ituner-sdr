@@ -37,16 +37,18 @@ selected settings; hiding the image does not discard its rows.
 
 ## Five-minute scrollback
 
-On HOME, tap HISTORY or swipe up on the waterfall to enter review. The HISTORY
-label shows the selected row's age. Swipe up for older rows or down for newer
-ones. For a larger jump, tap or drag the vertical timeline. Newest is at the top
-and five minutes ago is at the bottom. The highlighted part of the track shows
-how much history has accumulated.
+On HOME, swipe up anywhere on the live waterfall to enter review. The HISTORY
+label shows the selected row's age. Keep swiping on the waterfall for fine
+scrolling. Swipe up for older rows and down for newer ones. For a larger jump,
+tap or drag the tall timeline along the right edge. Newest is at the top and
+five minutes ago is at the bottom. The highlighted part of the track shows how
+much history has accumulated.
 
 Tap BACK TO LIVE to resume the live waterfall and its tuning controls. History
 stays open while you browse. Turn Zoom to magnify the recorded frequency span at
 the selected time. The spectrum above it shows the current live signal. To
-resize the spectrum on the LCD, start a hold-and-drag in the live spectrum pane.
+resize the spectrum on the LCD, return to Live, hold a finger still on either
+plot for a moment, then drag vertically.
 
 Tap PLAY AUDIO to hear the selected time and advance the waterfall with it.
 Stopping, scrubbing, or reaching the end of replay brings live sound back to the

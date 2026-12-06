@@ -4798,36 +4798,28 @@ def is_waterfall_history_drag(start_x, start_y, x, y, args):
     return dy >= max(args.swipe_start_px, WATERFALL_DRAG_START_PX) and dy > dx * WATERFALL_HORIZONTAL_DRAG_RATIO
 
 
-def waterfall_history_entry_box():
-    x0, y0, _x1, y1 = carrier_waterfall_box()
-    return x0 - 104, y0, x0 - 10, y1
-
-
 def waterfall_history_back_box():
     _x0, y0, right, y1 = stream_waterfall_box()
     return right - 172, y0, right, y1
 
 
-def waterfall_timeline_boxes(waterfall_top):
+def waterfall_timeline_boxes():
     right = rf_canvas_width() - 62
     bottom = LOGICAL_H - BOTTOM_STATUS_H - BOTTOM_RULER_H - 18
-    top = max(160, min(waterfall_top + 24, bottom - 364))
+    top = waterfall_history_back_box()[3] + 10
     return (right - 116, top, right, bottom - 76), (right - 116, bottom - 64, right, bottom)
 
 
-def waterfall_history_action_at(x, y, entry_drawn, timeline_boxes, modal_open=False):
-    if modal_open:
+def waterfall_history_action_at(x, y, timeline_boxes, modal_open=False):
+    if modal_open or timeline_boxes is None:
         return None
-    if timeline_boxes:
-        if contains_with_guard(waterfall_history_back_box(), x, y, guard=4):
-            return "waterfall_history_back"
-        slider, audio = timeline_boxes
-        if contains(slider, x, y):
-            return "waterfall_history_seek"
-        if contains(audio, x, y):
-            return "waterfall_history_audio"
-    elif entry_drawn and contains_with_guard(waterfall_history_entry_box(), x, y, guard=4):
-        return "waterfall_history_open"
+    if contains_with_guard(waterfall_history_back_box(), x, y, guard=4):
+        return "waterfall_history_back"
+    slider, audio = timeline_boxes
+    if contains(slider, x, y):
+        return "waterfall_history_seek"
+    if contains(audio, x, y):
+        return "waterfall_history_audio"
     return None
 
 
@@ -9254,6 +9246,11 @@ def scope_hold_drag_ready(held_seconds, dx, dy, tap_px):
         and abs(dy) >= max(12, tap_px)
         and abs(dy) > abs(dx) * 1.2
     )
+
+
+def scope_hold_moved_early(held_seconds, dx, dy, tap_px):
+    """Movement before the hold threshold commits this touch to browsing or tuning."""
+    return held_seconds < SCOPE_DRAG_HOLD_SECONDS and max(abs(dx), abs(dy)) > min(6, tap_px / 2)
 
 
 def scope_height_from_drag(start_height, start_y, y, max_height):
@@ -25252,7 +25249,7 @@ def main():
     controls_active_until = time.monotonic() + CONTROL_QUIET_SECONDS
     scan_button_drawn = False
     band_button_drawn = False
-    history_entry_drawn = False
+    history_swipe_enabled = False
     history_timeline = None
     tune_button_drawn = False
     catalog_stations = STATIONS
@@ -25386,7 +25383,6 @@ def main():
     caption_translation_toggle_box_live = None
     callsign_box = VOSK_CAPTION_BOX
     waterfall_visible = False
-    spectrum_y1 = 0
     buffer_graph_box = None
     cpu_graph_box = None
     audio_volume = audio_output_volume(args)
@@ -28632,6 +28628,13 @@ def main():
                     if is_active and len(points) == 1:
                         slider_last_point = (x, y)
 
+                    scope_held_seconds = 0.0
+                    if is_active and touch_started and scope_drag_eligible:
+                        scope_held_seconds = time.monotonic() - start_time
+                        if (wf_texture.history.reviewing or len(points) != 1
+                                or scope_hold_moved_early(scope_held_seconds, x - start_x, y - start_y, args.tap_px)):
+                            scope_drag_eligible = False
+
                     if usb_notice_touch.handle(is_active,x,y,usb_popup,args.tap_px,touch_started):
                         touch_started=False;gesture=None
                         set_ui_press_point(x,y) if is_active else set_ui_press_point()
@@ -28681,8 +28684,8 @@ def main():
                             scope_drag_eligible = (
                                 LCD_800_MODE
                                 and 0 <= x < rf_canvas_width()
+                                and 0 <= y < LOGICAL_H - BOTTOM_STATUS_H
                                 and len(points) == 1
-                                and y < max(24, spectrum_y1)
                                 and not wf_texture.history.reviewing
                                 and not theme_editor.open
                                 and not smeter_picker.open
@@ -28828,7 +28831,7 @@ def main():
                                 gesture = "sstv_workspace"
                                 sstv_workspace.drag_begin(x, y)
                             elif (history_action := waterfall_history_action_at(
-                                x, y, history_entry_drawn, history_timeline,
+                                x, y, history_timeline,
                                 modal_open=not home_screen_visible(include_home_overlays=False),
                             )) is not None:
                                 gesture = history_action
@@ -29068,7 +29071,8 @@ def main():
                             # The legacy desktop scope seam remains a direct
                             # target; LCD resizing uses a held gesture from
                             # anywhere on the visible RF canvas.
-                            elif not picker_open and not LCD_800_MODE and scope_adjust_box and contains(scope_adjust_box, x, y):
+                            elif (not picker_open and not LCD_800_MODE and not wf_texture.history.reviewing
+                                  and scope_adjust_box and contains(scope_adjust_box, x, y)):
                                 gesture = "scope_height_adjust"
                             elif not picker_open and not LCD_800_MODE and contains(SPECTRUM_TOGGLE_BOX, x, y):
                                 gesture = "spectrum_toggle"
@@ -29365,9 +29369,9 @@ def main():
                         elif scope_drag_eligible and (
                             gesture == "scope_hold_drag"
                             or (
-                                len(points) == 1
+                                gesture in ("waterfall", "none")
                                 and scope_hold_drag_ready(
-                                    time.monotonic() - start_time,
+                                    scope_held_seconds,
                                     x - start_x, y - start_y, args.tap_px,
                                 )
                             )
@@ -29634,7 +29638,7 @@ def main():
                         elif gesture == "waterfall":
                             last_x = x
                             history = wf_texture.history
-                            if (not swipe_started and (history_entry_drawn or history_timeline) and len(points) == 1
+                            if (not swipe_started and history_swipe_enabled and len(points) == 1
                                     and start_y >= waterfall_y0
                                     and (history.reviewing or y < start_y)
                                     and is_waterfall_history_drag(start_x, start_y, x, y, args)
@@ -29663,12 +29667,7 @@ def main():
                             and gesture not in TOOLBOX_CONTINUOUS_GESTURES
                         ):
                             play_toolbox_confirmation_tone(args)
-                        if touch_started and gesture == "waterfall_history_open":
-                            if (history_entry_drawn and confirmed_box_tap(waterfall_history_entry_box(), start_x, start_y, x, y)
-                                    and max(abs(x - start_x), abs(y - start_y)) <= args.tap_px):
-                                open_waterfall_history()
-                                wake_controls()
-                        elif touch_started and gesture == "waterfall_history_back":
+                        if touch_started and gesture == "waterfall_history_back":
                             if (history_timeline and confirmed_box_tap(waterfall_history_back_box(), start_x, start_y, x, y)
                                     and max(abs(x - start_x), abs(y - start_y)) <= args.tap_px):
                                 audio_history.stop()
@@ -32861,7 +32860,7 @@ def main():
             stream_paused = state.stream_paused_snapshot()
             scan_button_drawn = False
             band_button_drawn = False
-            history_entry_drawn = False
+            history_swipe_enabled = False
             history_timeline = None
             tune_button_drawn = False
             if not (
@@ -32872,8 +32871,9 @@ def main():
                 history = wf_texture.history
                 history_available = (waterfall_visible and not stream_paused
                                      and home_screen_visible(include_home_overlays=False))
+                history_swipe_enabled = history_available and history.first < history.next
                 if history_available and history.reviewing:
-                    history_timeline = waterfall_timeline_boxes(waterfall_y0)
+                    history_timeline = waterfall_timeline_boxes()
                     draw_waterfall_history_review(
                         text_cache, history, now, history_timeline, replay_position is not None,
                         audio_history.can_play(history.timestamp(), now),
@@ -32883,10 +32883,8 @@ def main():
                                   APP_UI_STYLE.palette.secondary_text, 16, True, False, "lm")
                 else:
                     if history_available:
-                        entry = waterfall_history_entry_box()
-                        history_entry_drawn = history.first < history.next
-                        draw_waterfall_text_button(text_cache, entry, "HISTORY", enabled=history_entry_drawn)
-                        draw_text(text_cache, entry[0] - 14, (entry[1] + entry[3]) / 2, "LIVE",
+                        tune_box = carrier_waterfall_box()
+                        draw_text(text_cache, tune_box[0] - 14, (tune_box[1] + tune_box[3]) / 2, "LIVE",
                                   APP_UI_STYLE.palette.notice, 18, True, False, "rm")
                     draw_favorite_waterfall_button(server in favorite_servers)
                     draw_stream_waterfall_button(text_cache, stream_paused)
