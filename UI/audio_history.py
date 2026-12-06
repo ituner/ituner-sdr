@@ -11,6 +11,14 @@ from waterfall_history import HISTORY_SECONDS
 MAX_AUDIO_BYTES = 64 * 1024 * 1024
 
 
+class TunedPCM(bytes):
+    """One complete speaker quantum with its acquisition tuning."""
+    def __new__(cls, pcm, tuned_khz):
+        packet = super().__new__(cls, pcm)
+        packet.tuned_khz = tuned_khz
+        return packet
+
+
 @dataclass(frozen=True, slots=True)
 class AudioBlock:
     start: float
@@ -18,6 +26,7 @@ class AudioBlock:
     pcm: bytes
     rate: int
     channels: int
+    tuned_khz: float | None = None
 
 
 class AudioHistory:
@@ -76,6 +85,17 @@ class AudioHistory:
     def can_play(self, timestamp, now):
         with self._lock:
             return self._can_play(timestamp, now)
+
+    def frequency_at(self, timestamp):
+        if timestamp is None:
+            return None
+        with self._lock:
+            index = bisect_right(self._blocks, timestamp, key=attrgetter('start')) - 1
+            if index >= 0:
+                block = self._blocks[index]
+                if timestamp < block.end:
+                    return block.tuned_khz
+        return None
 
     def start(self, timestamp, now):
         with self._lock:
@@ -138,7 +158,7 @@ class AudioHistory:
                     sample, = struct.unpack_from('<h', block.pcm, offset + min(channel, block.channels - 1) * 2)
                     struct.pack_into('<h', output, (frame * channels + channel) * 2, sample)
 
-    def speaker_pcm(self, owner, live_pcm, rate, channels, now, *, muted=False):
+    def speaker_pcm(self, owner, live_pcm, rate, channels, now, *, muted=False, tuned_khz=None):
         """Record live output, then select a replay block for this same sink."""
         if not live_pcm or rate <= 0 or channels not in (1, 2) or len(live_pcm) % (2 * channels):
             return live_pcm
@@ -153,7 +173,7 @@ class AudioHistory:
                 if now - previous_end <= min(.01, period / 2):
                     start = previous_end
             captured = bytes(len(live_pcm)) if muted else bytes(live_pcm)
-            self._blocks.append(AudioBlock(start, start + period, captured, rate, channels))
+            self._blocks.append(AudioBlock(start, start + period, captured, rate, channels, tuned_khz))
             self._bytes += len(captured)
             self._last_write = now
             self._expire(now)

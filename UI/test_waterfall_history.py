@@ -80,7 +80,7 @@ class HistoryTests(unittest.TestCase):
         history.seek(0)
         self.assertEqual(history.timestamp(), 0)
         self.assertEqual(len(history.window(10)), 1)
-        history.zoom_review(7100, 40, 2)
+        history.zoom_review(2)
         history.seek(4.5)
         self.assertEqual(history.timestamp(), 4)
         self.assertEqual(history.review_view, (7100, 20))
@@ -116,19 +116,31 @@ class HistoryTests(unittest.TestCase):
         history = WaterfallHistory(4)
         for i in range(20):
             history.append(row(i), 7100, 40, i)
-        self.assertIsNone(history.zoom_review(7100, 20, 2))
+        self.assertIsNone(history.zoom_review(2))
         history.scroll(5)
         before = history.window(4)
-        self.assertEqual(history.zoom_review(7100, 20, 2), 10)
-        self.assertEqual(history.review_view, (7100, 10))
-        self.assertEqual(history.zoom_review(7300, 50, .01), 40)
+        self.assertEqual(history.zoom_review(2), 20)
+        self.assertEqual(history.review_view, (7100, 20))
+        self.assertEqual(history.zoom_review(.01), 40)
         self.assertEqual(history.review_view, (7100, 40))
-        self.assertEqual(history.zoom_review(7300, 50, 1000), 40 / 64)
+        self.assertEqual(history.zoom_review(1000), 40 / 64)
         self.assertEqual(history.window(4), before)
         history.scroll(1)
         self.assertEqual(history.review_view, (7100, 40 / 64))
         history.live()
         self.assertIsNone(history.review_view)
+
+    def test_ruler_follows_recorded_rows_across_a_retune_at_the_same_magnification(self):
+        history = WaterfallHistory(4)
+        history.append(row(1), 7100, 20, 1)
+        history.append(row(2), 9500, 200, 2)
+        history.begin_review()
+        self.assertEqual(history.review_view, (9500, 200))
+        self.assertEqual(history.zoom_review(2), 100)
+        history.scroll(1)
+        self.assertEqual(history.review_view, (7100, 10))
+        history.seek(2)
+        self.assertEqual(history.review_view, (9500, 100))
 
     def test_duplicate_display_rows_and_late_packets_are_not_retained_twice(self):
         history = WaterfallHistory(4)
@@ -216,15 +228,14 @@ class HistoryDisplayTests(unittest.TestCase):
     def test_live_endpoint_shares_the_timeline_and_uses_its_release_point(self):
         ui = self.ui
         ui.configure_output(True)
-        boxes = ui.waterfall_timeline_boxes()
-        slider = boxes[0]
+        slider = ui.waterfall_timeline_box()
         live = ui.waterfall_timeline_live_box(slider)
         x, y = (live[0] + live[2]) / 2, (live[1] + live[3]) / 2
         self.assertGreaterEqual(live[3] - live[1], 56)
-        self.assertIsNone(ui.waterfall_history_action_at(x, slider[1] + 10, boxes))
+        self.assertIsNone(ui.waterfall_history_action_at(x, slider[1] + 10, slider))
         self.assertIsNone(ui.waterfall_history_action_at(x, y, None))
-        self.assertIsNone(ui.waterfall_history_action_at(x, y, boxes, modal_open=True))
-        self.assertEqual(ui.waterfall_history_action_at(x, y, boxes), "waterfall_history_seek")
+        self.assertIsNone(ui.waterfall_history_action_at(x, y, slider, modal_open=True))
+        self.assertEqual(ui.waterfall_history_action_at(x, y, slider), "waterfall_history_seek")
         self.assertTrue(ui.waterfall_timeline_released_at_live(x, y, slider))
         self.assertTrue(ui.waterfall_timeline_released_at_live(x, slider[1] + 10, slider))
         self.assertFalse(ui.waterfall_timeline_released_at_live(x, live[3] + 1, slider))
@@ -246,20 +257,18 @@ class HistoryDisplayTests(unittest.TestCase):
             self.assertEqual(ui.waterfall_history_action_at(x, y, None, live_entry_enabled=True),
                              "waterfall_history_open")
             self.assertNotEqual(ui.waterfall_history_action_at(
-                x, y, ui.waterfall_timeline_boxes(), live_entry_enabled=True), "waterfall_history_open")
+                x, y, ui.waterfall_timeline_box(), live_entry_enabled=True), "waterfall_history_open")
 
-    def test_timeline_and_audio_own_separate_touch_targets(self):
+    def test_timeline_is_one_touch_target_across_its_time_range(self):
         ui = self.ui
-        slider, audio = ui.waterfall_timeline_boxes()
-        self.assertLess(slider[3], audio[1])
+        slider = ui.waterfall_timeline_box()
         self.assertGreaterEqual(slider[3] - slider[1], ui.LOGICAL_H * .6)
-        for box, action in ((slider, "waterfall_history_seek"), (audio, "waterfall_history_audio")):
-            x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-            self.assertGreaterEqual(box[3] - box[1], 56)
-            self.assertEqual(ui.waterfall_history_action_at(x, y, (slider, audio)), action)
-            self.assertIsNone(ui.waterfall_history_action_at(x, y, None))
-            self.assertIsNone(ui.waterfall_history_action_at(x, y, (slider, audio), modal_open=True))
         newest, oldest = ui.waterfall_timeline_track(slider)
+        x = (slider[0] + slider[2]) / 2
+        for y in (newest, (newest + oldest) / 2, oldest):
+            self.assertEqual(ui.waterfall_history_action_at(x, y, slider), "waterfall_history_seek")
+            self.assertIsNone(ui.waterfall_history_action_at(x, y, None))
+            self.assertIsNone(ui.waterfall_history_action_at(x, y, slider, modal_open=True))
         self.assertEqual(ui.waterfall_timeline_age(oldest, slider, 300), 300)
         self.assertEqual(ui.waterfall_timeline_age(newest, slider, 300), 0)
         self.assertEqual(ui.waterfall_timeline_age((newest + oldest) / 2, slider, 300), 150)
@@ -279,7 +288,7 @@ class HistoryDisplayTests(unittest.TestCase):
             gl.glTexSubImage2D.reset_mock()
             texture.draw(0, 0, 4, 4, 7100, 20)
             self.assertEqual(gl.glTexSubImage2D.call_count, 1)
-            texture.history.zoom_review(7100, 20, 2)
+            texture.history.zoom_review(2)
             texture.draw(0, 0, 4, 4, 7300, 40)
             align.assert_called_with(0, 0, 4, 4, 7100, 10, 0)
             self.assertEqual(gl.glTexSubImage2D.call_count, 1)

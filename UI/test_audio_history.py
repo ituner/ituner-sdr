@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from audio_history import AudioHistory
+from audio_history import AudioHistory, TunedPCM
 
 
 def pcm(*samples):
@@ -17,8 +17,9 @@ class AudioHistoryTests(unittest.TestCase):
         self.owner = object()
         self.history.bind(self.owner, "receiver")
 
-    def write(self, now, *samples, muted=False):
-        return self.history.speaker_pcm(self.owner, pcm(*samples), 200, 1, now, muted=muted)
+    def write(self, now, *samples, muted=False, tuned_khz=None):
+        return self.history.speaker_pcm(self.owner, pcm(*samples), 200, 1, now, muted=muted,
+                                        tuned_khz=tuned_khz)
 
     def test_replays_selected_sample_and_keeps_recording_live(self):
         self.assertEqual(self.write(0, 1, 2, 3, 4), pcm(1, 2, 3, 4))
@@ -68,6 +69,38 @@ class AudioHistoryTests(unittest.TestCase):
         output = self.history.speaker_pcm(self.owner, pcm(9, 9, 9, 9, 9, 9, 9, 9), 200, 2, .03)
         self.assertEqual(output, pcm(200, 200, 0, 0, 0, 0, 300, 300))
 
+    def test_recorded_tune_follows_the_replay_cursor_across_a_retune(self):
+        self.write(0, 1, 2, tuned_khz=7100)
+        self.write(.01, 3, 4)
+        self.write(.02, 5, 6, tuned_khz=9500)
+        self.assertTrue(self.history.start(.005, .03))
+        self.assertEqual(self.history.frequency_at(.005), 7100)
+        self.write(.03, 7, 8, tuned_khz=12000)
+        cursor, _ = self.history.tick(.03)
+        self.assertIsNone(self.history.frequency_at(cursor))
+        self.write(.04, 9, 10, tuned_khz=12000)
+        cursor, _ = self.history.tick(.04)
+        self.assertEqual(self.history.frequency_at(cursor), 9500)
+        self.assertEqual(self.history.frequency_at(.035), 12000)
+
+    def test_partial_packet_across_retune_keeps_pcm_and_omits_the_tuning_label(self):
+        from kiwi_gl_display import BufferedAudioPlayer
+
+        args = SimpleNamespace(audio_rate=200)
+        with patch("kiwi_gl_display.start_audio_player", return_value=None), \
+                patch("kiwi_gl_display.selected_audio_backend", return_value="pipewire"), \
+                patch("kiwi_gl_display.threading.Thread"):
+            player = BufferedAudioPlayer(args, 1)
+        player.packet_bytes = 4
+        player.max_packets = 4
+        player.submit(pcm(1), tuned_khz=7100)
+        player.submit(pcm(2, 3, 4), tuned_khz=9500)
+        first, second = [packet for packet, _silence in player.packets]
+        self.assertEqual(first, pcm(1, 2))
+        self.assertNotIsInstance(first, TunedPCM)
+        self.assertEqual(second, pcm(3, 4))
+        self.assertEqual(second.tuned_khz, 9500)
+
     def test_buffered_player_replays_through_its_existing_sink(self):
         from kiwi_gl_display import BufferedAudioPlayer, SharedState
 
@@ -82,11 +115,13 @@ class AudioHistoryTests(unittest.TestCase):
         player._smooth_concealment_edge = lambda audio, *args: audio
         player._bind_history()
         with patch("kiwi_gl_display.time.monotonic", side_effect=(0, .01, .02)):
-            player._write(pcm(1, 2))
+            player._write(TunedPCM(pcm(1, 2), 7100))
             self.assertTrue(self.history.start(0, .01))
-            player._write(pcm(3, 4))
+            player._write(TunedPCM(pcm(3, 4), 9500))
             player._write(pcm(5, 6))
         self.assertEqual(player.player.stdin.getvalue(), pcm(1, 2, 1, 2, 5, 6))
+        self.assertEqual(self.history.frequency_at(.001), 7100)
+        self.assertEqual(self.history.frequency_at(.011), 9500)
 
 
 if __name__ == "__main__":

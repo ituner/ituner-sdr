@@ -73,8 +73,7 @@ class WaterfallHistory:
 
     def live(self):
         self.anchor = None
-        self.review_view = None
-        self.review_zoom_limits = None
+        self.review_magnification = 1.0
 
     def begin_review(self):
         """Freeze the latest captured row until the operator returns to live."""
@@ -82,21 +81,22 @@ class WaterfallHistory:
             self.anchor = self.next - 1
         return self.reviewing
 
-    def zoom_review(self, center_khz, span_khz, factor):
+    @property
+    def review_view(self):
+        if self.reviewing and (top := self.top()) is not None:
+            row = self.rows[top % self.capacity]
+            if row.center_khz is not None and row.span_khz is not None and row.span_khz > 0:
+                return row.center_khz, row.span_khz / self.review_magnification
+        return None
+
+    def zoom_review(self, factor):
         """Magnify stored RF rows independently of the receiver's live span."""
-        if not self.reviewing or self.first == self.next or span_khz <= 0 or factor <= 0:
+        view = self.review_view
+        if view is None or factor <= 0:
             return None
-        if self.review_view is None:
-            top = min(self.next - 1, max(self.first, self.anchor))
-            source_span = self.rows[top % self.capacity].span_khz
-            widest = max(span_khz, source_span or span_khz)
-            self.review_zoom_limits = min(span_khz, widest / MAX_REVIEW_MAGNIFICATION), widest
-        else:
-            center_khz, span_khz = self.review_view
-        minimum, maximum = self.review_zoom_limits
-        span_khz = max(minimum, min(maximum, span_khz / factor))
-        self.review_view = (center_khz, span_khz)
-        return span_khz
+        previous = self.review_magnification
+        self.review_magnification = min(MAX_REVIEW_MAGNIFICATION, max(1.0, previous * factor))
+        return view[1] * previous / self.review_magnification
 
     def expire(self, now):
         cutoff = now - self.seconds

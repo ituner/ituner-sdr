@@ -246,7 +246,7 @@ import system_power
 import network_interface
 import kiwi_live_display_fb as kiwi
 from receiver_retry import ReceiverAccessError, ReceiverBusyError, ReceiverRateLimitError, ReceiverRetry, ReceiverTimeLimitError
-from audio_history import AudioHistory
+from audio_history import AudioHistory, TunedPCM
 from waterfall_history import CompactRow, WaterfallHistory, WaterfallPixels
 from encoder_zoom import ContinuousHomeZoom, workspace_zoom_context, zoom_factor, zoom_workspace
 import openwebrx_client as owrx
@@ -4798,11 +4798,10 @@ def is_waterfall_history_drag(start_x, start_y, x, y, args):
     return dy >= max(args.swipe_start_px, WATERFALL_DRAG_START_PX) and dy > dx * WATERFALL_HORIZONTAL_DRAG_RATIO
 
 
-def waterfall_timeline_boxes():
+def waterfall_timeline_box():
     right = rf_canvas_width() - 62
     bottom = LOGICAL_H - BOTTOM_STATUS_H - BOTTOM_RULER_H - 18
-    return ((right - 116, WATERFALL_ACTIONS_TOP, right, bottom - 76),
-            (right - 116, bottom - 64, right, bottom))
+    return right - 116, WATERFALL_ACTIONS_TOP, right, bottom
 
 
 def waterfall_live_entry_box():
@@ -4810,18 +4809,15 @@ def waterfall_live_entry_box():
     return tune_x - 82, top, tune_x - 10, bottom
 
 
-def waterfall_history_action_at(x, y, timeline_boxes, *, live_entry_enabled=False, modal_open=False):
+def waterfall_history_action_at(x, y, timeline, *, live_entry_enabled=False, modal_open=False):
     if modal_open:
         return None
-    if timeline_boxes is None:
+    if timeline is None:
         if live_entry_enabled and contains(waterfall_live_entry_box(), x, y):
             return "waterfall_history_open"
         return None
-    slider, audio = timeline_boxes
-    if contains(slider, x, y) and y >= waterfall_timeline_live_box(slider)[1]:
+    if contains(timeline, x, y) and y >= waterfall_timeline_live_box(timeline)[1]:
         return "waterfall_history_seek"
-    if contains(audio, x, y):
-        return "waterfall_history_audio"
     return None
 
 
@@ -4858,13 +4854,12 @@ def draw_waterfall_live_entry(text_cache, enabled):
               "LIVE", color, 18, True, False, "cm", family=APP_UI_STYLE.button.font_family)
 
 
-def draw_waterfall_history_review(text_cache, history, now, boxes, playing, audio_ready):
+def draw_waterfall_history_review(text_cache, history, now, slider, playing):
     age = history.age(now)
     seconds = int(age)
-    slider, audio = boxes
     draw_logical_rect(*slider, (12, 22, 29, 230))
     center_x = (slider[0] + slider[2]) / 2
-    draw_text(text_cache, center_x, slider[1] + 16, "HISTORY",
+    draw_text(text_cache, center_x, slider[1] + 16, "REPLAY" if playing else "HISTORY",
               APP_UI_STYLE.palette.text, 18, True, False, "cm")
     draw_text(text_cache, center_x, slider[1] + 39, f"{seconds // 60}:{seconds % 60:02d} AGO",
               APP_UI_STYLE.palette.secondary_text, 16, True, False, "cm")
@@ -4874,8 +4869,10 @@ def draw_waterfall_history_review(text_cache, history, now, boxes, playing, audi
     live_color = APP_UI_STYLE.palette.notice
     if ui_button_pressed(live_target):
         draw_logical_rect(*live_target, (39, 78, 69, 130))
-    draw_logical_line(track_x, top - 17, track_x, top, live_color, 3)
-    draw_logical_circle(track_x, top - 17, 5, live_color, segments=18)
+    draw_logical_line(track_x, top - 12, track_x, top, live_color, 3)
+    draw_logical_circle(track_x, top - 17, 11, (*live_color[:3], 42), segments=24)
+    draw_logical_circle(track_x, top - 17, 7, live_color, segments=24, outline=True, width=2)
+    draw_logical_circle(track_x, top - 17, 3, live_color, segments=16)
     draw_text(text_cache, track_x + 20, top - 17, "LIVE", live_color, 18, True, False, "lm")
     available = history.available_age(now)
     available_y = top + (bottom - top) * available / history.seconds
@@ -4889,12 +4886,6 @@ def draw_waterfall_history_review(text_cache, history, now, boxes, playing, audi
         draw_text(text_cache, track_x + 20, y, f"−{minute}m",
                   APP_UI_STYLE.palette.secondary_text, 16, False, False, "lm")
     draw_logical_rect(track_x - 10, head_y - 4, track_x + 10, head_y + 4, (229, 246, 246, 255))
-    draw_styled_two_line_button(
-        text_cache, audio, "STOP" if playing else "PLAY", "AUDIO",
-        enabled=playing or audio_ready,
-        style=replace(APP_UI_STYLE.button, title_size=20, subtitle_size=16),
-        fill_alpha=waterfall_button_fill_alpha(playing, ui_button_pressed(audio)),
-    )
 
 
 def swipe_effective_sensitivity(speed_px_s, args):
@@ -7510,8 +7501,8 @@ class WaterfallTexture:
                               GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, themed_waterfall_pixels(pixels))
             self.history_view_key = key
             self.history_upload_at = upload_now
-        if self.history.review_view is not None:
-            center_khz, span_khz = self.history.review_view
+        if (review_view := self.history.review_view) is not None:
+            center_khz, span_khz = review_view
         texture.draw(x0, y0, x1, y1, center_khz, span_khz)
 
     def draw(self, x0, y0, x1, y1, center_khz=None, span_khz=None, row_offset=0):
@@ -16482,12 +16473,17 @@ def settings_center_workspace_box():
 
 def draw_big_frequency(text_cache, freq_khz, right_x, center_y, max_width,
                        family=COMPACT_FREQUENCY_FONT_FAMILY, fit_text=None,
-                       size=BIG_FREQUENCY_SIZE, anchor="rm", display_text=None):
+                       size=BIG_FREQUENCY_SIZE, anchor="rm", display_text=None, caption=None):
     """Draw a frequency readout with fixed geometry for its instrument lane.
 
     ``fit_text`` fixes horizontal squeeze against a worst-case value so the
     digits do not change size as the frequency moves.
     """
+    if caption:
+        draw_text(text_cache, right_x, center_y - 22, caption,
+                  APP_UI_STYLE.palette.secondary_text, 14, True, False, anchor)
+        center_y += 9
+        size = min(size, 46)
     frequency_text = display_text if display_text is not None else sdr_ui.format_freq(freq_khz)
     measured = [frequency_text]
     if fit_text:
@@ -18031,7 +18027,8 @@ def draw_home_mode_buttons(text_cache, buttons, mode, digital, usb_receiver=Fals
 def draw_lcd_mode_annunciators(text_cache, mode, digital, freq_khz, smeter_dbm=None,
                                show_compact_readouts=True,
                                compact_frequency_font_family=COMPACT_FREQUENCY_FONT_FAMILY,
-                               peak_dbm=None, show_compact_frequency=None, usb_receiver=False):
+                               peak_dbm=None, show_compact_frequency=None, usb_receiver=False,
+                               frequency_caption=None):
     """Lay out the rail meter independently of the frequency readout."""
     if show_compact_frequency is None:
         show_compact_frequency = show_compact_readouts
@@ -18051,7 +18048,7 @@ def draw_lcd_mode_annunciators(text_cache, mode, digital, freq_khz, smeter_dbm=N
         draw_big_frequency(
             text_cache, freq_khz, (LCD_NAV_X0 + LOGICAL_W) / 2, y0 + 41,
             236, family=compact_frequency_font_family, fit_text="30.000.000",
-            size=COMPACT_FREQUENCY_SIZE, anchor="cm",
+            size=COMPACT_FREQUENCY_SIZE, anchor="cm", caption=frequency_caption,
         )
         if not HOME_MODE_SELECTOR_TRIAL:
             draw_band_context_chip(
@@ -20295,6 +20292,7 @@ def draw_ui(
     sidebar_open=False,
     zoom_pressed=None,
     usb_receiver=False,
+    frequency_caption=None,
 ):
     global WATERFALL_ACTIONS_TOP
     # RIGHT places frequency and meter in the rail, leaving the RF corner
@@ -20334,7 +20332,7 @@ def draw_ui(
             frequency_x,
             LCD_TOP_INSTRUMENT_CENTER_Y if LCD_800_MODE else 39,
             330.0, family=compact_frequency_font_family,
-            anchor=frequency_anchor,
+            anchor=frequency_anchor, caption=frequency_caption,
         )
         if smeter_supports_top_instrument_strip():
             if left_instruments:
@@ -20363,7 +20361,7 @@ def draw_ui(
         frequency_box, meter_box = collapsed_instrument_boxes()
         draw_big_frequency(text_cache, freq_khz, (frequency_box[0] + frequency_box[2]) / 2,
                            (frequency_box[1] + frequency_box[3]) / 2, 330.0,
-                           family=compact_frequency_font_family, anchor="cm")
+                           family=compact_frequency_font_family, anchor="cm", caption=frequency_caption)
         draw_selected_smeter(text_cache, meter_box, smeter_dbm, smeter_peak_dbm)
     status_y0 = (
         ruler_y0 + ruler_height if bottom_ruler else WATERFALL_Y1
@@ -20438,6 +20436,7 @@ def draw_ui(
             compact_frequency_font_family=compact_frequency_font_family,
             peak_dbm=smeter_peak_dbm,
             usb_receiver=usb_receiver,
+            frequency_caption=frequency_caption,
         )
         # Home instruments are painted last so the short mode surface can never
         # cover the passband and volume sitting directly under the mode buttons.
@@ -22264,6 +22263,7 @@ class BufferedAudioPlayer:
         self.base_target_packets, self.max_packets = audio_jitter_packet_limits(self.rate)
         self.pending_audio = bytearray()
         self.pending_silence = None
+        self.pending_tuned_khz = None
         self.last_submit_at = 0.0
         self.stable_since = None
         self.last_reserve_change_at = time.monotonic()
@@ -22305,7 +22305,7 @@ class BufferedAudioPlayer:
             return 1
         return self.player.poll()
 
-    def submit(self, audio, silence=False):
+    def submit(self, audio, silence=False, *, tuned_khz=None):
         if not audio or self.closed:
             return
         frame_bytes = 2 * self.channels
@@ -22359,15 +22359,24 @@ class BufferedAudioPlayer:
                 self.pending_audio.clear()
             if not self.pending_audio:
                 self.pending_silence = silence
+                self.pending_tuned_khz = tuned_khz
+            elif self.pending_tuned_khz != tuned_khz:
+                # Keep the samples, but omit a single-frequency label on a
+                # quantum that spans two different tuning intervals.
+                self.pending_tuned_khz = None
             self.pending_audio.extend(audio)
             while len(self.pending_audio) >= self.packet_bytes:
                 packet = bytes(self.pending_audio[:self.packet_bytes])
+                if self.pending_tuned_khz is not None:
+                    packet = TunedPCM(packet, self.pending_tuned_khz)
+                self.pending_tuned_khz = tuned_khz
                 del self.pending_audio[:self.packet_bytes]
                 while len(self.packets) >= self.max_packets:
                     self.packets.popleft()
                 self.packets.append((packet, self.pending_silence))
             if not self.pending_audio:
                 self.pending_silence = None
+                self.pending_tuned_khz = None
             self._publish_locked(arrival_gap)
             self.condition.notify_all()
 
@@ -22381,6 +22390,7 @@ class BufferedAudioPlayer:
             self.packets.clear()
             self.pending_audio.clear()
             self.pending_silence = None
+            self.pending_tuned_khz = None
             self.last_submit_at = 0.0
             self.stable_since = None
             self.last_reserve_change_at = time.monotonic()
@@ -22489,6 +22499,7 @@ class BufferedAudioPlayer:
     def _write(self, audio, silence=False, comfort_noise=False):
         if self.player is None:
             return
+        tuned_khz = getattr(audio, "tuned_khz", None)
         search = getattr(self.state, "local_signal_search", None)
         if search is not None and search.silent and self.state.external_audio_snapshot():
             audio, silence, comfort_noise = bytes(len(audio)), True, False
@@ -22498,6 +22509,7 @@ class BufferedAudioPlayer:
             if source == self.history_source:
                 audio = self.audio_history.speaker_pcm(
                     self, audio, self.rate, self.channels, time.monotonic(), muted=muted,
+                    tuned_khz=tuned_khz,
                 )
         try:
             if isinstance(self.player, DesktopAudioPlayer):
@@ -24159,6 +24171,17 @@ def snd_meter_worker(
     retry_endpoint = None
     audio_sink_retry_at = 0.0
 
+    def send_listener_tuning():
+        nonlocal sent_tune_khz, tune_label_valid_at
+        carrier = snd_carrier_khz(freq_khz, low_cut, high_cut)
+        kiwi.send_snd_setup(ws, carrier, radio_mode, low_cut, high_cut, audio_controls)
+        if sent_tune_khz is not None and sent_tune_khz != freq_khz:
+            # SND packets contain no tuning frequency. Allow in-flight
+            # packets from the previous setting to drain before labeling.
+            tune_label_valid_at = time.monotonic() + .25
+        sent_tune_khz = freq_khz
+        return carrier
+
     def ensure_audio_player(desired_channels, server_generation):
         """Open one PCM sink, with a brief backoff after an ALSA refusal."""
         nonlocal player, player_channels, player_server_generation, audio_sink_retry_at
@@ -24261,6 +24284,8 @@ def snd_meter_worker(
             configured = False
             authenticated = False
             sample_rate_seen = False
+            sent_tune_khz = None
+            tune_label_valid_at = 0.0
             # Do not send keepalive into Kiwi's authentication exchange. The
             # periodic command starts only after a configured SND stream.
             last_keepalive = time.monotonic()
@@ -24363,8 +24388,7 @@ def snd_meter_worker(
                     and (view_generation != seen_view_generation or radio_generation != seen_radio_generation)
                     and now_monotonic >= next_view_send_at
                 ):
-                    snd_freq_khz = snd_carrier_khz(freq_khz, low_cut, high_cut)
-                    kiwi.send_snd_setup(ws, snd_freq_khz, radio_mode, low_cut, high_cut, audio_controls)
+                    send_listener_tuning()
                     seen_view_generation = view_generation
                     seen_radio_generation = radio_generation
                     seen_audio_generation = audio_generation
@@ -24413,8 +24437,7 @@ def snd_meter_worker(
                     if "sample_rate" in params:
                         sample_rate_seen = True
                     if sample_rate_seen and authenticated and not configured:
-                        snd_freq_khz = snd_carrier_khz(freq_khz, low_cut, high_cut)
-                        kiwi.send_snd_setup(ws, snd_freq_khz, radio_mode, low_cut, high_cut, audio_controls)
+                        snd_freq_khz = send_listener_tuning()
                         configured = True
                         seen_view_generation = view_generation
                         seen_radio_generation = radio_generation
@@ -24434,7 +24457,7 @@ def snd_meter_worker(
                     strength_only = changed_controls <= {"denoise_level"} and audio_controls.get("denoise_level", 0) > 0
                     if not strength_only or time.monotonic() >= next_denoise_send_at:
                         if remote_controls != seen_remote_audio_controls:
-                            kiwi.send_snd_setup(ws, snd_carrier_khz(freq_khz, low_cut, high_cut), radio_mode, low_cut, high_cut, audio_controls)
+                            send_listener_tuning()
                             seen_remote_audio_controls = remote_controls
                             next_denoise_send_at = time.monotonic() + 0.12
                         seen_audio_generation = audio_generation
@@ -24552,6 +24575,7 @@ def snd_meter_worker(
                             bytes(len(listening_audio))
                             if conceal_with_silence else listening_audio,
                             silence=conceal_with_silence,
+                            tuned_khz=sent_tune_khz if time.monotonic() >= tune_label_valid_at else None,
                         )
         except Exception as exc:
             # Pausing deliberately closes this socket. It is not a listener
@@ -26562,8 +26586,7 @@ def main():
         return f"10% STEP  {visible_span}"
 
     def change_history_zoom(delta):
-        center = active_waterfall_center(display_freq, display_span)
-        span = wf_texture.history.zoom_review(center, display_span, zoom_factor(delta))
+        span = wf_texture.history.zoom_review(zoom_factor(delta))
         if span is not None:
             detail = f"{span * 1000:.0f} Hz" if span < 1 else format_zoom_span(span)
             return f"WATERFALL HISTORY  {detail}"
@@ -27784,20 +27807,10 @@ def main():
         return not (usb_station_view.open or home_screen_blocked(include_home_overlays=include_home_overlays) or picker_open or seek_view.open
                     or adsb_workspace.open or vhf_workspace.open)
 
-    def open_waterfall_history():
-        history = wf_texture.history
-        if history.reviewing:
-            return True
-        if not history.begin_review():
-            return False
-        center = active_waterfall_center(display_freq, display_span)
-        history.zoom_review(center, display_span, 1)
-        return True
-
     def seek_waterfall_history(y):
         if history_timeline:
             history = wf_texture.history
-            age = waterfall_timeline_age(y, history_timeline[0], history.seconds)
+            age = waterfall_timeline_age(y, history_timeline, history.seconds)
             history.seek(time.monotonic() - age)
 
     def muted_rf_notice_visible():
@@ -29153,6 +29166,7 @@ def main():
                                 gesture = "waterfall"
                             elif (
                                 LCD_800_MODE
+                                and not wf_texture.history.reviewing
                                 and (
                                     is_frequency_readout_touch(
                                         x,
@@ -29672,7 +29686,7 @@ def main():
                                     and start_y >= waterfall_y0
                                     and (history.reviewing or y < start_y)
                                     and is_waterfall_history_drag(start_x, start_y, x, y, args)
-                                    and open_waterfall_history()):
+                                    and history.begin_review()):
                                 gesture = "waterfall_history_drag"
                                 scope_drag_eligible = False
                                 audio_history.stop()
@@ -29701,23 +29715,15 @@ def main():
                             if (history_swipe_enabled and history_timeline is None
                                     and confirmed_box_tap(waterfall_live_entry_box(), start_x, start_y, x, y)
                                     and max(abs(x - start_x), abs(y - start_y)) <= args.tap_px):
-                                open_waterfall_history()
+                                wf_texture.history.begin_review()
                                 wake_controls()
-                        elif touch_started and gesture == "waterfall_history_seek":
-                            if history_timeline and waterfall_timeline_released_at_live(x, y, history_timeline[0]):
-                                wf_texture.history.live()
-                                wake_controls()
-                        elif touch_started and gesture == "waterfall_history_audio":
-                            if (history_timeline and confirmed_box_tap(
-                                    history_timeline[1], start_x, start_y, x, y)
-                                    and max(abs(x - start_x), abs(y - start_y)) <= args.tap_px):
-                                if replay_position is not None:
-                                    audio_history.stop()
-                                    print("gl waterfall audio replay stopped", flush=True)
-                                elif wf_texture.history.reviewing:
-                                    timestamp = wf_texture.history.timestamp()
-                                    if audio_history.start(timestamp, time.monotonic()):
-                                        print("gl waterfall audio replay started", flush=True)
+                        elif touch_started and gesture in ("waterfall_history_seek", "waterfall_history_drag"):
+                            if wf_texture.history.reviewing:
+                                if (gesture == "waterfall_history_seek" and history_timeline
+                                        and waterfall_timeline_released_at_live(x, y, history_timeline)):
+                                    wf_texture.history.live()
+                                elif audio_history.start(wf_texture.history.timestamp(), time.monotonic()):
+                                    print("gl waterfall audio replay started", flush=True)
                                 wake_controls()
                         elif touch_started and gesture == "home_rail_collapse":
                             if (home_collapse_tab_visible()
@@ -32635,6 +32641,18 @@ def main():
             history_view = wf_texture.history.review_view if waterfall_visible else None
             render_center_khz, render_span_khz = history_view or (view_center_khz, display_span)
             history_offset_khz = render_center_khz - view_center_khz if history_view is not None else None
+            recorded_tune_khz = None
+            frequency_readout_khz = display_freq
+            frequency_caption = None
+            if history_view is not None:
+                audio_time = replay_position if replay_position is not None else wf_texture.history.timestamp()
+                recorded_tune_khz = audio_history.frequency_at(audio_time)
+                if recorded_tune_khz is None:
+                    frequency_readout_khz = render_center_khz
+                    frequency_caption = "WATERFALL CENTER"
+                else:
+                    frequency_readout_khz = recorded_tune_khz
+                    frequency_caption = "RECORDED TUNE"
             source_span_khz = active_source_span_khz(zoom)
             # Anchor waterfall rows to the focus layout. Collapsing the
             # waterfall then covers rows under the ruler/status strip instead
@@ -32696,7 +32714,13 @@ def main():
                 rtl_lab.snapshot()["status"] == "LIVE" if local_iq_active
                 else state.rf_stream_ready_snapshot()
             )
-            if waterfall_visible and passband_stream_ready:
+            if history_view is not None and recorded_tune_khz is not None:
+                tune_fraction = .5 + (recorded_tune_khz - render_center_khz) / render_span_khz
+                if 0 <= tune_fraction <= 1:
+                    tune_x = rf_canvas_width() * tune_fraction
+                    color = (*APP_UI_STYLE.palette.frequency[:3], 180)
+                    draw_logical_line(tune_x, waterfall_y0, tune_x, waterfall_y1, color, 1)
+            if waterfall_visible and history_view is None and passband_stream_ready:
                 draw_filter_overlay(
                     text_cache,
                     render_span_khz,
@@ -32765,7 +32789,7 @@ def main():
             if not globe_covering_radio:
                 draw_ui(
                     text_cache,
-                    display_freq,
+                    frequency_readout_khz,
                     render_span_khz,
                     smeter_dbm,
                     smeter_peak_dbm,
@@ -32827,6 +32851,7 @@ def main():
                     ),
                     status_y0=LOGICAL_H - BOTTOM_STATUS_H,
                     ruler_center_khz=render_center_khz,
+                    frequency_caption=frequency_caption,
                     sidebar_open=(radio_setup_open or display_setup_open or audio_panel_open
                         or filter_drawer_open or receiver_home_panel_open or fan_curve_panel_open
                         or frequency_drawer_open or compact_font_review_open
@@ -32907,10 +32932,9 @@ def main():
                                      and home_screen_visible(include_home_overlays=False))
                 history_swipe_enabled = history_available and history.first < history.next
                 if history_available and history.reviewing:
-                    history_timeline = waterfall_timeline_boxes()
+                    history_timeline = waterfall_timeline_box()
                     draw_waterfall_history_review(
                         text_cache, history, now, history_timeline, replay_position is not None,
-                        audio_history.can_play(history.timestamp(), now),
                     )
                     if spectrum_enabled and spectrum_h >= 40:
                         draw_text(text_cache, 90, 24, "LIVE SPECTRUM",

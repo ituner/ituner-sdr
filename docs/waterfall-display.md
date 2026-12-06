@@ -47,15 +47,21 @@ history has accumulated.
 
 Tap LIVE on the timeline or drag the thumb to LIVE and release to resume the
 live waterfall and its tuning controls. History stays open while you browse.
-Turn Zoom to magnify the recorded frequency span at the selected time. The
-spectrum above it shows the current live signal. To resize the spectrum on the
-LCD, return to Live, hold a finger still on either plot for a moment, then drag
-vertically.
+The ruler follows the RF span of the selected waterfall row. Zoom magnifies
+that span, and the spectrum above it shows the current live signal on the same
+frequency axis. To resize the spectrum on the LCD, return to Live, hold a finger
+still on either plot for a moment, then drag vertically.
 
-Tap PLAY AUDIO to hear the selected time and advance the waterfall with it.
-Stopping, scrubbing, or reaching the end of replay brings live sound back to the
-speaker and keeps the waterfall in History. Live reception keeps filling both
-buffers using the existing audio and waterfall connections.
+Tap a time or lift your finger after dragging to hear the selected moment and
+advance the waterfall with it. The timeline shows REPLAY while recorded audio
+is playing. Tap its LIVE endpoint to return to live audio and waterfall.
+For Kiwi, RECORDED TUNE shows the frequency associated with that audio. When
+the frequency is unavailable, WATERFALL CENTER identifies the center of the
+recorded RF span. Playback contains the audio heard at the time, so adjacent
+signals visible in the waterfall have no separate audio to tune.
+At the end of replay the speaker returns to live sound and the waterfall stays
+in History. Live reception keeps filling both buffers using the existing audio
+and waterfall connections.
 
 History is RAM-only and expires after five minutes. Changing receiver, pausing
 the stream or restarting starts a new history. Each captured row retains its frequency
