@@ -242,6 +242,21 @@ class HistoryDisplayTests(unittest.TestCase):
         self.assertFalse(ui.waterfall_timeline_released_at_live(live[0] - 1, y, slider))
         self.assertIn("waterfall_history_seek", ui.VALUE_SLIDER_GESTURES)
 
+    def test_live_face_has_clearance_from_the_readout_and_the_newest_thumb(self):
+        ui = self.ui
+        slider = ui.waterfall_timeline_box()
+        face = ui.waterfall_timeline_live_face(slider)
+        self.assertGreaterEqual(face[1] - (slider[1] + 51), 12)
+        self.assertGreaterEqual(ui.waterfall_timeline_thumb_box(slider, 0, 300)[1] - face[3], 8)
+        with patch.object(ui, "draw_text") as text, patch.object(ui, "draw_logical_rounded_rect"), \
+                patch.object(ui, "draw_logical_line"), patch.object(ui, "draw_logical_circle") as circles:
+            history = WaterfallHistory(4)
+            ui.draw_waterfall_history_review(None, history, 0, slider, False)
+        live_label = next(entry.args for entry in text.call_args_list if entry.args[3] == "LIVE")
+        center_y = (face[1] + face[3]) / 2
+        self.assertEqual(live_label[2], center_y)
+        self.assertTrue(all(entry.args[1] == center_y for entry in circles.call_args_list))
+
     def test_tapping_live_opens_history_in_both_waterfall_widths(self):
         ui = self.ui
         ui.configure_output(True)
@@ -296,6 +311,7 @@ class HistoryDisplayTests(unittest.TestCase):
             self.assertAlmostEqual(ui.waterfall_timeline_age(y - offset, slider, 300), 120)
             self.assertIsNone(ui.waterfall_timeline_grab_offset(slider[2] - 8, y, slider, 120, 300))
             self.assertIsNone(ui.waterfall_timeline_grab_offset(x, live[3] - 3, slider, 0, 300))
+            self.assertEqual(ui.waterfall_timeline_grab_offset(x, live[3] + 6, slider, 0, 300), -16)
 
     def test_anchored_view_uploads_only_after_scroll_or_theme_change(self):
         ui = self.ui
