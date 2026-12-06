@@ -267,7 +267,7 @@ from smeter_styles import (METER_STYLES, DEFAULT_METER_STYLE, SKIN_ASSET_DIR, SK
                           LINEAR_ARTWORK, LINEAR_ASSET_DIR, SCALE_LABELS, meter_fraction,
                           aviation_image_box, aviation_needle_segment, needle_point,
                           BAKELITE_CALIBRATION, bakelite_image_box, bakelite_point, bakelite_needle_segment)
-from am_carrier import CarrierSearch, carrier_available, rf_view_center_hz
+from am_carrier import MIN_CARRIER_ZOOM, CarrierSearch, carrier_available, rf_view_center_hz
 from smart_seek_catalogue import SmartSeekCatalogue
 from smart_seek_waterfall import SeekWaterfall
 from waterfall_levels import AutoWaterfallLevels
@@ -5445,9 +5445,11 @@ class SharedState:
             self.carrier_idle_since = now
             return True
 
-    def carrier_capture_request(self):
+    def feed_carrier_frame(self, message, bandwidth_hz, zoom_max, source_zoom, source_center_khz, view_key):
+        """Passively analyze a published live row once the current tuning settles."""
         with self.lock:
-            if self.smart_seek.open:
+            if (self.smart_seek.open or source_zoom < MIN_CARRIER_ZOOM
+                    or view_key != (self.server_generation, self.view_generation)):
                 return None
             search = self.carrier_search
             now = time.monotonic()
@@ -5466,22 +5468,11 @@ class SharedState:
                     and self.carrier_attempted_context != context):
                 search.start(self.freq_khz, self.high_cut-self.low_cut, context, now)
                 self.carrier_attempted_context = context
-            if search.active:
-                return search.center_hz / 1000, search.zoom
-            return None
+            return search.feed(message, bandwidth_hz, zoom_max, source_zoom, source_center_khz, now)
 
     def carrier_status_snapshot(self):
         with self.lock:
             return 'READY' if self._carrier_ready(time.monotonic()) else ''
-
-    def feed_carrier_frame(self, message, bandwidth_hz, zoom_max, zoom_cap):
-        with self.lock:
-            search = self.carrier_search
-            now = time.monotonic()
-            if not self._carrier_eligible() or not search.poll(self._carrier_context(), now):
-                return None
-            # Cache/refine only. The listening VFO changes only on a tap.
-            return search.feed(message, bandwidth_hz, zoom_max, zoom_cap, now)
 
     def take_carrier_result(self):
         with self.lock:
@@ -24553,9 +24544,8 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
                 state.waterfall_view_center_snapshot(),
             )
             sent_kiwi_zoom = kiwi.kiwi_zoom_level(zoom)
-            carrier_view = None
-            carrier_owner = None
-            carrier_restoring = False
+            seek_capture = None
+            seek_restoring = False
             wf_bandwidth_hz, wf_zoom_max, wf_zoom_cap = 30000000, 14, 14
             authenticated = False
             configured = False
@@ -24575,7 +24565,7 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
                     drain_queue(line_queue)
                     break
                 now_monotonic = time.monotonic()
-                if configured and carrier_view is None and generation != seen_generation and now_monotonic >= next_view_send_at:
+                if configured and seek_capture is None and generation != seen_generation and now_monotonic >= next_view_send_at:
                     seen_generation = generation
                     next_kiwi_zoom = kiwi.kiwi_zoom_level(zoom)
                     # Display zooms 15/16 are local crops of Kiwi zoom-14
@@ -24596,30 +24586,26 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
                     previous_speed = wf_speed
                     wf_floor, wf_ceil, wf_speed, wf_auto, wf_palette = next_floor, next_ceil, next_speed, next_auto, next_palette
                     mapper = waterfall_mapper(wf_palette)
-                    if wf_speed != previous_speed and carrier_view is None:
+                    if wf_speed != previous_speed and seek_capture is None:
                         kiwi.send_wf_speed(ws, wf_speed)
                     print(f"gl waterfall floor={wf_floor:.0f} ceil={wf_ceil:.0f} auto={int(wf_auto)} rate={wf_speed} palette={wf_palette}", flush=True)
 
                 capture = state.smart_seek_capture_request(wf_bandwidth_hz, wf_zoom_cap)
-                capture_owner = "seek" if capture is not None else "carrier"
-                if capture is None:
-                    capture = state.carrier_capture_request()
                 if configured:
                     if capture is not None:
                         desired_capture = (capture[0], min(capture[1], wf_zoom_cap))
-                        carrier_owner = capture_owner
-                        if carrier_view != desired_capture:
+                        if seek_capture != desired_capture:
                             kiwi.send_wf_setup(ws, desired_capture[0], desired_capture[1], 4)
-                            carrier_view = desired_capture
-                            carrier_restoring = False
-                    elif carrier_view is not None:
+                            seek_capture = desired_capture
+                            seek_restoring = False
+                    elif seek_capture is not None:
                         waterfall_center_khz = receiver_waterfall_center(
                             freq_khz, kiwi.zoom_source_span_khz(zoom), "kiwi",
                             state.waterfall_view_center_snapshot())
                         kiwi.send_wf_setup(ws, waterfall_center_khz, zoom, wf_speed)
                         sent_freq_khz, sent_kiwi_zoom = waterfall_center_khz, kiwi.kiwi_zoom_level(zoom)
-                        carrier_view = None
-                        carrier_restoring = True
+                        seek_capture = None
+                        seek_restoring = True
 
                 if time.monotonic() - last_frame_at > WATERFALL_STARTUP_TIMEOUT_SECONDS:
                     raise RuntimeError("waterfall startup timeout")
@@ -24670,13 +24656,10 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
                     retry.received()
                     if state.connection_ready(seen_server_generation, "waterfall"):
                         persist_live_station_health(server, "waterfall", True)
-                    if carrier_view is not None:
-                        if carrier_owner == "seek":
-                            state.feed_smart_seek_frame(message, wf_bandwidth_hz, wf_zoom_max, wf_zoom_cap)
-                        else:
-                            state.feed_carrier_frame(message, wf_bandwidth_hz, wf_zoom_max, wf_zoom_cap)
+                    if seek_capture is not None:
+                        state.feed_smart_seek_frame(message, wf_bandwidth_hz, wf_zoom_max, wf_zoom_cap)
                         continue
-                    if carrier_restoring:
+                    if seek_restoring:
                         packet_start, packet_zoom_flags = struct.unpack_from("<II", message, 4)
                         packet_zoom = packet_zoom_flags & 0xffff
                         if packet_zoom != min(sent_kiwi_zoom, wf_zoom_cap):
@@ -24687,7 +24670,7 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
                             sent_freq_khz*1000, wf_bandwidth_hz, packet_zoom)
                         if abs(first_hz + span_hz/2 - expected_center_hz) > max(3, span_hz/512):
                             continue
-                        carrier_restoring = False
+                        seek_restoring = False
                     samples = message[16:]
                     source_zoom = min(sent_kiwi_zoom, wf_zoom_cap)
                     source_span = wf_bandwidth_hz/(2**source_zoom*1000)
@@ -24714,6 +24697,10 @@ def waterfall_worker(args, line_queue, stop_event, state, listener_name=None):
                             except queue.Empty:
                                 pass
                             line_queue.put_nowait(row_item)
+                    if source_zoom >= MIN_CARRIER_ZOOM:
+                        state.feed_carrier_frame(message, wf_bandwidth_hz, wf_zoom_max,
+                                                 source_zoom, source_center,
+                                                 (seen_server_generation, seen_generation))
                     # The SND worker supplies the real RF level. Avoid a
                     # second per-row sort solely for a redundant W/F estimate.
         except Exception as exc:

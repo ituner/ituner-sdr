@@ -1,7 +1,10 @@
+import queue
 import random
 import struct
+import threading
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from am_carrier import CarrierSearch, carrier_available, carrier_peak, rf_view_center_hz
 import kiwi_gl_display as ui
@@ -25,12 +28,11 @@ def rf_frame(center_khz, zoom, carrier_hz, sequence, cap=14, bandwidth=30000000,
     return b'W/F\0' + struct.pack('<III', start, zoom, sequence) + bytes(row)
 
 
-def complete(search, now=1, cap=14, carrier_hz=10000037, **kwargs):
+def complete(search, now=1, zoom=14, center_khz=10000, carrier_hz=10000037, **kwargs):
     result = None
     for sequence in range(1, 25):
-        candidate = search.feed(rf_frame(search.center_hz/1000, search.zoom, carrier_hz,
-                                     sequence, cap=cap, **kwargs), 30000000, 14, cap,
-                             now + sequence*.04)
+        candidate = search.feed(rf_frame(center_khz, zoom, carrier_hz, sequence, **kwargs),
+                                30000000, 14, zoom, center_khz, now + sequence*.04)
         if candidate is not None:
             result = candidate
         if not search.active:
@@ -39,20 +41,22 @@ def complete(search, now=1, cap=14, carrier_hz=10000037, **kwargs):
 
 
 class CarrierTests(unittest.TestCase):
-    def test_two_stage_acquisition_at_native_and_capped_zoom(self):
-        for cap in (11, 14):
+    def test_acquisition_at_live_native_zoom(self):
+        for zoom, tolerance in ((11, 6), (14, 2)):
             for offset in (-1437, -37, 0, 37, 1487):
-                with self.subTest(cap=cap, offset=offset):
+                with self.subTest(zoom=zoom, offset=offset):
                     search = CarrierSearch()
                     search.start(10000, 9800, ('rx', 1), 1)
-                    found = complete(search, cap=cap, carrier_hz=10000000+offset)
+                    found = complete(search, zoom=zoom, center_khz=10000.1 + offset / 1000,
+                                     carrier_hz=10000000 + offset)
                     self.assertIsNotNone(found)
-                    self.assertLess(abs(found*1000 - (10000000+offset)), 2)
+                    self.assertLess(abs(found*1000 - (10000000+offset)), tolerance)
                     self.assertFalse(search.active)
                     self.assertEqual(search.status, 'READY')
 
     def test_noise_broad_signal_and_equal_competing_carriers_do_not_tune(self):
-        for options in ({'noise': True}, {'broad': True}, {'neighbour': 10000737}):
+        same_bin_phase = 10000037 + 400 * 30000000 / (1024 * 2**14)
+        for options in ({'noise': True}, {'broad': True}, {'neighbour': same_bin_phase}):
             with self.subTest(options=options):
                 search = CarrierSearch()
                 search.start(10000, 9800, ('rx',), 1)
@@ -84,13 +88,13 @@ class CarrierTests(unittest.TestCase):
         search = CarrierSearch()
         search.start(10000, 9800, (), 1)
         frame = rf_frame(10000, 11, 10000037, 10)
-        search.feed(frame, 30000000, 14, 14, 1.1)
+        search.feed(frame, 30000000, 14, 11, 10000, 1.1)
         for message in (frame, rf_frame(10000, 11, 10000037, 9),
                         rf_frame(10000, 14, 10000037, 11),
                         rf_frame(10005, 11, 10000037, 11),
                         frame[:8] + struct.pack('<I', 11 | 0x10000) + frame[12:],
                         b'bad', frame[:-1]):
-            search.feed(message, 30000000, 14, 14, 1.2)
+            search.feed(message, 30000000, 14, 11, 10000, 1.2)
             self.assertEqual(len(search.rows), 1)
 
     def test_sequence_wrap_and_32mhz_receiver_metadata(self):
@@ -98,7 +102,7 @@ class CarrierTests(unittest.TestCase):
         search.start(10000, 9800, (), 1)
         for seq in (0xfffffffe, 0xffffffff, 0, 1):
             search.feed(rf_frame(10000, 11, 10000037, seq, bandwidth=32000000),
-                        32000000, 14, 14, 1.2)
+                        32000000, 14, 11, 10000, 1.2)
         self.assertEqual(len(search.rows), 4)
 
     def test_search_and_restoration_respect_sampling_band_edges(self):
@@ -108,7 +112,7 @@ class CarrierTests(unittest.TestCase):
         for frequency in (1.0, 29999.0):
             search = CarrierSearch()
             search.start(frequency, 9800, (), 1)
-            found = complete(search, carrier_hz=frequency*1000+37)
+            found = complete(search, center_khz=frequency, carrier_hz=frequency*1000+37)
             self.assertIsNotNone(found)
             self.assertLess(abs(found*1000 - frequency*1000 - 37), 2)
 
@@ -134,26 +138,33 @@ class IntegrationTests(unittest.TestCase):
         clock.start()
         self.addCleanup(clock.stop)
 
+    def feed(self, state, sequence, source_zoom=14, center=None, **kwargs):
+        _server, freq, _zoom, _level, view, server = state.snapshot()
+        center = freq if center is None else center
+        message = rf_frame(center, source_zoom, 10000037, sequence, **kwargs)
+        return state.feed_carrier_frame(message, 30000000, 14, source_zoom, center, (server, view))
+
     def begin_idle(self, state):
-        self.assertIsNone(state.carrier_capture_request())
+        self.feed(state, 0)
         self.now += .29
-        self.assertIsNone(state.carrier_capture_request())
+        self.feed(state, 1)
+        self.assertFalse(state.carrier_search.active)
         self.now += .02
-        self.assertIsNotNone(state.carrier_capture_request())
+        self.feed(state, 2)
+        self.assertTrue(state.carrier_search.active)
 
     def prepare(self, state):
         self.begin_idle(state)
-        for seq in range(1, 30):
-            request = state.carrier_capture_request()
-            if request is None:
-                break
+        for seq in range(3, 30):
             self.now += .04
-            state.feed_carrier_frame(rf_frame(*request, 10000037, seq), 30000000, 14, 14)
+            self.feed(state, seq)
+            if not state.carrier_search.active:
+                break
         self.assertTrue(state.carrier_ready_snapshot())
         self.assertFalse(state.carrier_search.active)
 
-    def state(self):
-        state = ui.SharedState('http://example.test:8073', 10000, 6, -95,
+    def state(self, zoom=14):
+        state = ui.SharedState('http://example.test:8073', 10000, zoom, -95,
                                142, 245, 3, 'am', False)
         state.connection_streams = {'audio': True, 'waterfall': True}
         return state
@@ -163,18 +174,18 @@ class IntegrationTests(unittest.TestCase):
         state.set_filter(-1900, 5100)
         before = state.radio_snapshot()
         self.prepare(state)
-        self.assertEqual(state.snapshot()[1:3], (10000, 6))
+        self.assertEqual(state.snapshot()[1:3], (10000, 14))
         self.assertIsNone(state.take_carrier_result())
         self.assertTrue(ui.carrier_button_visible(state))
         self.assertTrue(state.apply_prepared_carrier())
-        self.assertEqual(state.snapshot()[1:3], (10000.037, 6))
+        self.assertEqual(state.snapshot()[1:3], (10000.037, 14))
         self.assertEqual(state.radio_snapshot(), before)
         self.assertEqual(state.waterfall_view_center_snapshot(), 10000)
         self.assertEqual(state.take_carrier_result(), 10000.037)
         self.assertIsNone(state.take_carrier_result())
         self.assertFalse(state.carrier_ready_snapshot())
         self.now += 1
-        self.assertIsNone(state.carrier_capture_request())
+        self.assertIsNone(self.feed(state, 80))
         self.assertFalse(state.spectrum_enabled_snapshot())
 
     def test_manual_actions_disconnect_and_receiver_switch_cancel_search(self):
@@ -190,7 +201,7 @@ class IntegrationTests(unittest.TestCase):
             change(state)
             self.assertFalse(state.carrier_ready_snapshot())
             self.assertFalse(state.apply_prepared_carrier())
-            self.assertIsNone(state.carrier_capture_request())
+            self.assertIsNone(self.feed(state, 80))
             self.assertIsNone(state.take_carrier_result())
 
     def test_no_live_stream_never_tunes(self):
@@ -210,39 +221,100 @@ class IntegrationTests(unittest.TestCase):
         state = self.state()
         self.begin_idle(state)
         state.set_view(freq_khz=10001)
-        self.assertIsNone(state.carrier_capture_request())
+        self.feed(state, 3)
+        self.assertFalse(state.carrier_search.active)
         self.now += .2
         state.note_carrier_activity()
-        self.assertIsNone(state.carrier_capture_request())
+        self.feed(state, 4)
         self.now += .29
-        self.assertIsNone(state.carrier_capture_request())
+        self.feed(state, 5)
+        self.assertFalse(state.carrier_search.active)
         self.now += .02
-        self.assertEqual(state.carrier_capture_request(), (10001, 11))
+        self.feed(state, 6)
+        self.assertTrue(state.carrier_search.active)
+        self.assertEqual(state.carrier_search.target_hz, 10001000)
 
-    def test_first_fine_result_is_ready_while_refining_without_retuning(self):
+    def test_first_result_is_ready_while_refining_without_retuning(self):
         state = self.state()
         self.begin_idle(state)
-        for seq in range(1, 11):
-            request = state.carrier_capture_request()
+        for seq in range(3, 7):
             self.now += .04
-            state.feed_carrier_frame(rf_frame(*request, 10000037, seq), 30000000, 14, 14)
+            self.feed(state, seq)
         self.assertTrue(state.carrier_ready_snapshot())
         self.assertTrue(state.carrier_search.active)
         self.assertEqual(state.snapshot()[1], 10000)
         # The time budget ends refinement even if no more rows arrive.
         self.now += 2.1
-        self.assertIsNone(state.carrier_capture_request())
+        self.assertTrue(state.carrier_ready_snapshot())
+        self.assertFalse(state.carrier_search.active)
         self.assertTrue(state.apply_prepared_carrier())
         self.assertAlmostEqual(state.snapshot()[1], 10000.037, places=3)
 
-    def test_no_carrier_timeout_stays_hidden_without_repeated_scans(self):
+    def test_no_carrier_timeout_stays_hidden_without_repeated_searches(self):
         state = self.state()
         self.begin_idle(state)
         self.now += 10
-        self.assertIsNone(state.carrier_capture_request())
+        self.assertIsNone(self.feed(state, 80, noise=True))
         self.assertFalse(ui.carrier_button_visible(state))
         self.now += 100
-        self.assertIsNone(state.carrier_capture_request())
+        self.assertIsNone(self.feed(state, 81, noise=True))
+        self.assertFalse(state.carrier_search.active)
+
+    def test_unresolved_live_frames_and_previous_view_frames_are_skipped(self):
+        state = self.state(zoom=6)
+        for seq in range(8):
+            self.now += .1
+            self.feed(state, seq, source_zoom=6)
+        self.assertFalse(state.carrier_search.active)
+        _server, _freq, _zoom, _level, view, server = state.snapshot()
+        state.set_view(zoom=14)
+        self.now += .31
+        frame = rf_frame(10000, 14, 10000037, 9)
+        state.feed_carrier_frame(frame, 30000000, 14, 14, 10000, (server, view))
+        self.assertIsNone(state.carrier_idle_context)
+
+    def test_waterfall_worker_publishes_every_carrier_row_without_extra_commands(self):
+        for action in ('retune', 'resume'):
+            with self.subTest(action=action):
+                self.now = 100.0
+                state = self.state()
+                state.spectrum_enabled = True
+                if action == 'retune':
+                    state.set_view(freq_khz=10000.005, waterfall_center_khz=10000)
+                else:
+                    state.set_stream_paused(True)
+                    state.set_stream_paused(False)
+                    state.connection_ready(state.snapshot()[5], 'audio')
+                stop = threading.Event()
+                rows = queue.Queue()
+                frames = 26
+
+                def incoming():
+                    yield b'MSG badp=0'
+                    for index in range(frames):
+                        self.assertEqual(rows.qsize(), index)
+                        self.now += .05
+                        if index == frames - 1:
+                            stop.set()
+                        yield rf_frame(10000, 14, 10000037, index)
+
+                messages = incoming()
+                ws = Mock(sock=object())
+                ws.recv.side_effect = lambda: next(messages)
+                args = SimpleNamespace(user='test', wf_row_pixels=1)
+                with (patch.object(ui.kiwi.KiwiWebSocket, 'connect', return_value=ws) as connect,
+                      patch.object(ui.select, 'select', return_value=([ws.sock], [], [])),
+                      patch.object(ui.ReceiverRetry, 'wait', side_effect=lambda *_args, **_kwargs: stop.set()),
+                      patch.object(ui, 'persist_live_station_health'),
+                      patch.object(state, 'update_spectrum', wraps=state.update_spectrum) as spectrum):
+                    ui.waterfall_worker(args, rows, stop, state)
+                self.assertEqual(rows.qsize(), frames)
+                self.assertEqual(spectrum.call_count, frames)
+                self.assertEqual(connect.call_count, 1)
+                views = [call.args[0] for call in ws.send_text.call_args_list
+                         if call.args[0].startswith('SET zoom=')]
+                self.assertEqual(views, ['SET zoom=14 cf=10000.000'])
+                self.assertTrue(state.carrier_ready_snapshot())
 
     def test_tap_before_ready_does_not_start_search(self):
         state = self.state()
