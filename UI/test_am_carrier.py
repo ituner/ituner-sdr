@@ -42,7 +42,7 @@ def complete(search, now=1, zoom=14, center_khz=10000, carrier_hz=10000037, **kw
 
 class CarrierTests(unittest.TestCase):
     def test_acquisition_at_live_native_zoom(self):
-        for zoom, tolerance in ((11, 6), (14, 2)):
+        for zoom, tolerance in ((8, 40), (11, 6), (14, 2)):
             for offset in (-1437, -37, 0, 37, 1487):
                 with self.subTest(zoom=zoom, offset=offset):
                     search = CarrierSearch()
@@ -274,10 +274,10 @@ class IntegrationTests(unittest.TestCase):
         self.assertIsNone(state.carrier_idle_context)
 
     def test_waterfall_worker_publishes_every_carrier_row_without_extra_commands(self):
-        for action in ('retune', 'resume'):
-            with self.subTest(action=action):
+        for action, zoom in (('retune', 8), ('resume', 14)):
+            with self.subTest(action=action, zoom=zoom):
                 self.now = 100.0
-                state = self.state()
+                state = self.state(zoom=zoom)
                 state.spectrum_enabled = True
                 if action == 'retune':
                     state.set_view(freq_khz=10000.005, waterfall_center_khz=10000)
@@ -296,7 +296,7 @@ class IntegrationTests(unittest.TestCase):
                         self.now += .05
                         if index == frames - 1:
                             stop.set()
-                        yield rf_frame(10000, 14, 10000037, index)
+                        yield rf_frame(10000, zoom, 10000437, index)
 
                 messages = incoming()
                 ws = Mock(sock=object())
@@ -313,7 +313,7 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(connect.call_count, 1)
                 views = [call.args[0] for call in ws.send_text.call_args_list
                          if call.args[0].startswith('SET zoom=')]
-                self.assertEqual(views, ['SET zoom=14 cf=10000.000'])
+                self.assertEqual(views, [f'SET zoom={zoom} cf=10000.000'])
                 self.assertTrue(state.carrier_ready_snapshot())
 
     def test_tap_before_ready_does_not_start_search(self):

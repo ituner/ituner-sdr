@@ -5,7 +5,7 @@ import struct
 from collections import deque
 
 AM_MODES = frozenset(('am', 'amn', 'amw'))
-MIN_CARRIER_ZOOM = 11
+MIN_CARRIER_ZOOM = 8
 CARRIER_ESTIMATE_ROWS = 5
 
 

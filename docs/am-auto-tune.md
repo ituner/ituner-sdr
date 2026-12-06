@@ -1,17 +1,17 @@
 # Prepared AM auto-tune
 
 For a connected Kiwi receiver in AM, AMN or AMW, acquisition begins after
-300 ms of tuning inactivity. No frequency change occurs until the operator
-presses AUTO TUNE / READY. The button stays hidden without a reliable result.
-It remains visible when ready, independently of the normal controls fade.
+300 ms of tuning inactivity. Press **TUNE** to apply the prepared result.
+The control is available when the detector has a reliable result.
 
 The detector reads the same rows that feed the live waterfall and spectrum.
-At native zoom 11 or higher, a group of five rows can produce an estimate.
+At native zoom 8 or higher, a group of five rows can produce an estimate.
 The first valid estimate enables the button while refinement continues. The
 measurement ends when three independent estimates agree within half a bin
 (at least 1 Hz), two seconds after the first estimate, or at the four-second
 limit. Audio, waterfall and spectrum continue throughout. Availability at high
-zoom depends on the receiver's native zoom cap.
+zoom depends on the receiver's native zoom cap. The wider supported views
+produce coarser corrections because each waterfall bin spans more RF bandwidth.
 
 A tuning/view change, held tuning gesture, mode/filter change, receiver change,
 pause, disconnect or another tool taking audio invalidates the result. A failed
