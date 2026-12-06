@@ -18,6 +18,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
+#include <linux/slab.h>
 
 struct jadard;
 
@@ -1562,10 +1563,18 @@ static int jadard_dsi_probe(struct mipi_dsi_device *dsi)
 	struct jadard *jadard;
 	int ret;
 
+#ifdef devm_drm_panel_alloc
 	jadard = devm_drm_panel_alloc(dev, struct jadard, panel, &jadard_funcs,
 				      DRM_MODE_CONNECTOR_DSI);
 	if (IS_ERR(jadard))
 		return PTR_ERR(jadard);
+#else
+	/* Raspberry Pi OS 6.12 predates the managed panel allocation helper. */
+	jadard = devm_kzalloc(dev, sizeof(*jadard), GFP_KERNEL);
+	if (!jadard)
+		return -ENOMEM;
+	drm_panel_init(&jadard->panel, dev, &jadard_funcs, DRM_MODE_CONNECTOR_DSI);
+#endif
 
 	desc = of_device_get_match_data(dev);
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |

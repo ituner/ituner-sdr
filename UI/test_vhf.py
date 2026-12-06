@@ -340,7 +340,7 @@ class TouchTests(unittest.TestCase):
         ui.station_settings.show.assert_called_once_with(parent='vhf')
         self.assertFalse(w.open)
 
-    def test_sensor_band_buttons_tune_directly_and_all_bands_are_reachable(self):
+    def test_sensor_band_chooser_tunes_and_all_bands_are_reachable(self):
         from vhf_workspace import VHFWorkspace
         ui=Mock();ui.contains.side_effect=lambda b,x,y:b[0]<=x<=b[2] and b[1]<=y<=b[3]
         ui.fit_station_text.side_effect=lambda cache,text,*args:text
@@ -350,6 +350,7 @@ class TouchTests(unittest.TestCase):
             workspace.draw(Mock())
             box=next(box for box,item in workspace.actions if item==(action,value))
             workspace.tap((box[0]+box[2])/2,(box[1]+box[3])/2)
+        press('overlay','bands')
         press('band',915000000)
         self.assertEqual(session.settings['frequency'],915000000)
         self.assertEqual(session.settings['selection'],D2['id']);self.assertFalse(session.enabled)

@@ -22,6 +22,26 @@ button mappings are in `UI/cm5_button_input.py`. PTT remains unassigned.
 GPIO13 is now an encoder input, not the amplifier enable used by the old board.
 Python libgpiod 2.x is required (2.2.0 on the tested CM5).
 
+The volume encoder controls master audio on every screen and shows a temporary
+volume popup above the current workspace, including managed browser previews.
+The installed volume knob's push contact was measured on expander line 8
+(`ENC2_D/P10`): pressing it toggles mute while retaining the volume level, with
+a persistent red mute badge on native screens and red feedback in managed
+browser previews. Unmuting removes the badge and restores the remembered level.
+The existing line 11 mute input remains supported; line 10 is unassigned.
+Each detent changes volume by one percentage point. Mechanical encoders decode
+complete quadrature cycles from raw edges; invalid cycles are discarded rather
+than guessing a direction. The optical tuning reader retains one count per edge.
+The zoom encoder targets only visible, zoomable content. Settings, keyboards,
+lists and other unsupported screens show “Not available on this screen” without
+changing the hidden HOME receiver. Encoder feedback uses the existing Zoom
+notice style; the most recent knob action replaces the previous notice.
+Clockwise increases magnification by 10% per detent and displays ZOOM IN;
+counterclockwise reverses that step and displays ZOOM OUT. HOME crops the
+viewport between the receiver's discrete zoom levels, changing the source level
+only when necessary. This fractional adjustment lasts for the session and resets
+on receiver changes or explicit coarse zoom changes.
+
 ## Display build and initial migration
 
 The shared `../reference-display/panel-jadard-jd9365da-h3.c` uses sleeping GPIO
@@ -48,6 +68,28 @@ to `DSI-2`; kanshi enables DSI-2 at position 0,0. Verify the connector name on
 other installations before changing their compositor files. The application
 installer already accepts Goodix on either I2C bus; `touch-ready.sh` here is the
 exact V4-specific helper captured from the device.
+
+### Preparing an existing SD card on a Pi 5
+
+A Pi 5 can build the module and prepare the card for a later CM5 boot. Build
+against the kernel installed on that card, not the kernel named in an older
+validation report. The panel source includes a fallback for the DRM allocation
+API in Raspberry Pi OS 6.12; it was built against `6.12.47+rpt-rpi-2712` during
+V4 SD-card preparation on 23 November 2026.
+
+Stop the application and headphone monitor while preparing the card; keep them
+enabled for the next boot. Install the files and enable the V4 USB service, but
+do not run hardware helpers or restart V4 services on the Pi 5. The USB installer
+intentionally requires a CM5, so stage its V4 boot block and service instead.
+Remove the old GPIO13 amplifier boot directive, the r2 three-knob overlay, and
+the I2C0 touch-polling overlay. GPIO13 is a V4 encoder input and V4 touch uses
+I2C1 with its GPIO17 interrupt. Retain the ES8316 overlay under `[cm5]`.
+
+Back up application, boot files, external modules, service overrides, runtime
+helpers and compositor settings together. After installing the rebuilt module,
+run `depmod` and refresh the matching initramfs. Offline DTBO application and
+tests do not prove the physical display, brightness, audio or controls work:
+those checks require returning the card to the CM5 V4 board and booting it.
 
 ## Runtime controls on an already working V4 display/audio installation
 
