@@ -247,7 +247,7 @@ import network_interface
 import kiwi_live_display_fb as kiwi
 from receiver_retry import ReceiverAccessError, ReceiverBusyError, ReceiverRateLimitError, ReceiverRetry, ReceiverTimeLimitError
 from audio_history import AudioHistory, TunedPCM
-from waterfall_history import CompactRow, WaterfallHistory, WaterfallPixels
+from waterfall_history import CompactRow, ReceiverSettings, WaterfallHistory, WaterfallPixels
 from encoder_zoom import ContinuousHomeZoom, workspace_zoom_context, zoom_factor, zoom_workspace
 import openwebrx_client as owrx
 import openwebrx_directory
@@ -9826,7 +9826,8 @@ def draw_desktop_1280_annunciator_button(text_cache, mode, digital, step_hz, ban
     footer_y = y0 + 75
     draw_native_line(x0 + 9, footer_y, x1 - 9, footer_y, (64, 103, 112, 150), 1)
     footer_color = visual.text if pressed else (192, 218, 222)
-    draw_native_text(text_cache, grid_x + 7, y1 - 9, f"BW  {format_filter_width(bandwidth_hz)}", footer_color, 12, True, False, "lm", family="Liberation Sans")
+    if bandwidth_hz is not None:
+        draw_native_text(text_cache, grid_x + 7, y1 - 9, f"BW  {format_filter_width(bandwidth_hz)}", footer_color, 12, True, False, "lm", family="Liberation Sans")
     draw_native_text(text_cache, x1 - 12, y1 - 9, f"STEP  {step_hz} Hz", footer_color, 12, True, False, "rm", family="Liberation Sans")
 
 
@@ -20498,7 +20499,7 @@ def draw_ui(
         )
         # Home instruments are painted last so the short mode surface can never
         # cover the passband and volume sitting directly under the mode buttons.
-        if home_bandpass_visible():
+        if bandwidth_hz is not None and home_bandpass_visible():
             draw_lcd_home_bandwidth(
                 text_cache, filter_low_hz, filter_high_hz,
                 box=lcd_home_bandwidth_box(show_compact_readouts),
@@ -32741,18 +32742,32 @@ def main():
             waterfall_visible = waterfall_y1 > waterfall_y0 and not globe_covering_radio and state.waterfall_enabled_snapshot()
             local_iq_active = state.external_waterfall_snapshot() or rtl_lab.is_running()
             view_center_khz = active_waterfall_center(display_freq, display_span)
+            history = wf_texture.history
+            receiver_type = state.receiver_type_snapshot()
+            live_mode = effective_receiver_mode(receiver_type, radio_mode)
+            live_passband = low_cut, high_cut
             if waterfall_visible and not state.stream_paused_snapshot():
-                wf_texture.history.record_view(now, view_center_khz, display_span)
-            history_view = wf_texture.history.review_view if waterfall_visible else None
+                history.record_view(now, view_center_khz, display_span)
+                history.record_settings(now, ReceiverSettings(
+                    live_mode, None if receiver_type == "fmdx" else live_passband,
+                ))
+            history_view = history.review_view if waterfall_visible else None
             render_center_khz, render_span_khz = history_view or (view_center_khz, display_span)
             history_offset_khz = render_center_khz - view_center_khz if history_view is not None else None
+            shown_mode, shown_passband = live_mode, live_passband
+            if history_view is not None:
+                recorded_settings = history.review_settings
+                shown_mode = recorded_settings.mode if recorded_settings is not None else ""
+                shown_passband = recorded_settings.passband if recorded_settings is not None else None
+            shown_low, shown_high = shown_passband if shown_passband is not None else (None, None)
+            shown_bandwidth = shown_high - shown_low if shown_passband is not None else None
             recorded_tune_khz = None
             frequency_readout_khz = display_freq
             frequency_caption = None
             if history_view is not None:
                 audio_time = replay_position
                 if audio_time is None:
-                    audio_time = history_scrub_time if history_scrub_time is not None else wf_texture.history.timestamp()
+                    audio_time = history_scrub_time if history_scrub_time is not None else history.review_timestamp
                 recorded_tune_khz = audio_history.frequency_at(audio_time)
                 if recorded_tune_khz is None:
                     frequency_readout_khz = render_center_khz
@@ -32760,6 +32775,8 @@ def main():
                 else:
                     frequency_readout_khz = recorded_tune_khz
                     frequency_caption = "RECORDED TUNE"
+                if shown_mode:
+                    frequency_caption += f" · {shown_mode}"
             source_span_khz = active_source_span_khz(zoom)
             # Anchor waterfall rows to the focus layout. Collapsing the
             # waterfall then covers rows under the ruler/status strip instead
@@ -32822,6 +32839,13 @@ def main():
                 else state.rf_stream_ready_snapshot()
             )
             if history_view is not None and recorded_tune_khz is not None:
+                if shown_passband is not None:
+                    draw_filter_overlay(
+                        text_cache, render_span_khz, shown_low, shown_high,
+                        waterfall_y0, waterfall_y1, 0.65,
+                        tuned_offset_hz=(recorded_tune_khz - render_center_khz) * 1000.0,
+                        show_markers=False,
+                    )
                 tune_fraction = .5 + (recorded_tune_khz - render_center_khz) / render_span_khz
                 if 0 <= tune_fraction <= 1:
                     tune_x = rf_canvas_width() * tune_fraction
@@ -32901,9 +32925,9 @@ def main():
                     smeter_dbm,
                     smeter_peak_dbm,
                     smeter_readout_dbm,
-                    effective_receiver_mode(state.receiver_type_snapshot(), radio_mode),
-                    digital_mode,
-                    receiver_tune_step_hz(zoom, tune_step_hz, state.receiver_type_snapshot(), fmdx_tune_step_hz),
+                    shown_mode,
+                    digital_mode if history_view is None else "",
+                    receiver_tune_step_hz(zoom, tune_step_hz, receiver_type, fmdx_tune_step_hz),
                     controls_alpha=control_alpha,
                     zoom_pressed=(
                         gesture if touch_started and gesture in ("zoom_plus", "zoom_minus")
@@ -32923,9 +32947,9 @@ def main():
                     connection_status=None if local_iq_active else connection_status,
                     connection_timeout_seconds=connection_timeout_seconds,
                     connection_retry_seconds=connection_retry_seconds,
-                    bandwidth_hz=high_cut - low_cut,
-                    filter_low_hz=low_cut,
-                    filter_high_hz=high_cut,
+                    bandwidth_hz=shown_bandwidth,
+                    filter_low_hz=shown_low,
+                    filter_high_hz=shown_high,
                     transcription_enabled=transcription_enabled,
                     asr_engine=asr_engine,
                     caption_mode=caption_mode,

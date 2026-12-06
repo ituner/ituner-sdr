@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from waterfall_history import CompactRow, WaterfallHistory, WaterfallPixels
+from waterfall_history import CompactRow, ReceiverSettings, WaterfallHistory, WaterfallPixels
 
 GRAY = (bytes(range(256)),) * 3
 
@@ -174,6 +174,44 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(history.review_view, (7050, 95))
         history.clear()
         self.assertFalse(history.views)
+
+    def test_mode_and_passband_follow_scrubbing_in_both_directions_between_rows(self):
+        history = WaterfallHistory(4)
+        history.append(row(1), 7100, 100, 1)
+        history.append(row(2), 7100, 100, 2)
+        am = ReceiverSettings("AM", (-4900, 4900))
+        lsb = ReceiverSettings("LSB", (-2700, -300))
+        narrow_lsb = ReceiverSettings("LSB", (-1800, -300))
+        usb = ReceiverSettings("USB", (300, 2700))
+        fm = ReceiverSettings("NBFM", (-6000, 6000))
+        changes = ((1.1, am), (1.2, lsb), (1.3, narrow_lsb), (1.4, usb), (1.5, fm))
+        for timestamp, settings in changes:
+            history.record_settings(timestamp, settings)
+            history.record_settings(timestamp + .01, settings)
+        self.assertEqual(len(history.settings), len(changes))
+        history.seek(1.05)
+        self.assertIsNone(history.review_settings)
+        for timestamp, settings in (*changes, *reversed(changes)):
+            history.seek(timestamp + .02)
+            self.assertEqual(history.timestamp(), 1)
+            self.assertEqual(history.review_settings, settings)
+        history.live()
+        self.assertIsNone(history.review_settings)
+
+    def test_mode_at_the_start_of_the_rolling_window_survives_expiry(self):
+        history = WaterfallHistory(4, seconds=10)
+        am = ReceiverSettings("AM", (-4900, 4900))
+        usb = ReceiverSettings("USB", (300, 2700))
+        for second in range(21):
+            history.append(row(second), 7100, 100, second)
+            history.record_settings(second, am if second < 15 else usb)
+        history.seek(10)
+        self.assertEqual(history.review_settings, am)
+        history.seek(16)
+        self.assertEqual(history.review_settings, usb)
+        history.clear()
+        self.assertFalse(history.settings)
+        self.assertIsNone(history.review_settings)
 
     def test_duplicate_display_rows_and_late_packets_are_not_retained_twice(self):
         history = WaterfallHistory(4)

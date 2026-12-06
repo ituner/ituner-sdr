@@ -52,6 +52,12 @@ class HistoryRow:
     presented_at: float
 
 
+@dataclass(frozen=True, slots=True)
+class ReceiverSettings:
+    mode: str
+    passband: tuple[float, float] | None
+
+
 class WaterfallHistory:
     """Five minutes, at most 30 distinct rows/sec, one byte per column.
 
@@ -69,6 +75,7 @@ class WaterfallHistory:
     def clear(self):
         self.rows = [None] * self.capacity
         self.views = deque(maxlen=int(self.seconds * MAX_VIEW_FPS) + 2)
+        self.settings = deque(maxlen=self.views.maxlen)
         self.first = self.next = 0
         self.last_bucket = None
         self.live()
@@ -91,22 +98,40 @@ class WaterfallHistory:
         return self.reviewing
 
     @property
+    def review_timestamp(self):
+        if self.reviewing and (row_time := self.timestamp()) is not None:
+            return row_time if self._review_at is None else max(row_time, self._review_at)
+        return None
+
+    @property
     def review_view(self):
-        if self.reviewing and (top := self.top()) is not None:
-            row = self.rows[top % self.capacity]
-            when = row.presented_at if self._review_at is None else max(row.presented_at, self._review_at)
+        if (when := self.review_timestamp) is not None:
             view_index = bisect_right(self.views, when, key=itemgetter(0)) - 1
             if view_index >= 0:
                 _, center_khz, span_khz = self.views[view_index]
                 return center_khz, span_khz / self.review_magnification
+            row = self.rows[self.top() % self.capacity]
             if row.center_khz is not None and row.span_khz is not None and row.span_khz > 0:
                 return row.center_khz, row.span_khz / self.review_magnification
+        return None
+
+    @property
+    def review_settings(self):
+        if (when := self.review_timestamp) is not None:
+            index = bisect_right(self.settings, when, key=itemgetter(0)) - 1
+            if index >= 0:
+                return self.settings[index][1]
         return None
 
     def record_view(self, now, center_khz, span_khz):
         """Remember the displayed RF window independently of receiver rows."""
         if span_khz > 0 and (not self.views or self.views[-1][1:] != (center_khz, span_khz)):
             self.views.append((now, center_khz, span_khz))
+
+    def record_settings(self, now, settings):
+        """Keep one entry per mode or passband change on the replay clock."""
+        if not self.settings or self.settings[-1][1] != settings:
+            self.settings.append((now, settings))
 
     def zoom_review(self, factor):
         """Magnify stored RF rows independently of the receiver's live span."""
@@ -119,9 +144,10 @@ class WaterfallHistory:
 
     def expire(self, now):
         cutoff = now - self.seconds
-        # Carry the last unchanged view across the start of the rolling window.
-        while len(self.views) > 1 and self.views[1][0] <= cutoff:
-            self.views.popleft()
+        # Carry the last unchanged values across the start of the rolling window.
+        for timeline in (self.views, self.settings):
+            while len(timeline) > 1 and timeline[1][0] <= cutoff:
+                timeline.popleft()
         while self.first < self.next:
             if self.rows[self.first % self.capacity].presented_at >= cutoff:
                 break
