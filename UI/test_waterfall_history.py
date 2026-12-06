@@ -273,6 +273,30 @@ class HistoryDisplayTests(unittest.TestCase):
         self.assertEqual(ui.waterfall_timeline_age(newest, slider, 300), 0)
         self.assertEqual(ui.waterfall_timeline_age((newest + oldest) / 2, slider, 300), 150)
 
+    def test_wide_timeline_grabs_thumb_without_jumping_the_playhead(self):
+        ui = self.ui
+        ui.configure_output(True)
+        self.addCleanup(ui.set_home_rail_hidden, False)
+        for expanded in (False, True):
+            ui.set_home_rail_hidden(expanded)
+            slider = ui.waterfall_timeline_box()
+            caret = ui.home_rail_restore_box() if expanded else ui.home_rail_collapse_box()
+            self.assertGreaterEqual(slider[2] - slider[0], 160)
+            if caret[0] >= slider[0]:
+                self.assertLess(slider[2], caret[0])
+            live = ui.waterfall_timeline_live_box(slider)
+            self.assertGreaterEqual(live[3] - live[1], 64)
+            thumb = ui.waterfall_timeline_thumb_box(slider, 120, 300)
+            self.assertGreaterEqual(thumb[2] - thumb[0], 56)
+            self.assertGreaterEqual(thumb[3] - thumb[1], 40)
+            x = (thumb[0] + thumb[2]) / 2
+            y = (thumb[1] + thumb[3]) / 2 + 16
+            offset = ui.waterfall_timeline_grab_offset(x, y, slider, 120, 300)
+            self.assertAlmostEqual(offset, 16)
+            self.assertAlmostEqual(ui.waterfall_timeline_age(y - offset, slider, 300), 120)
+            self.assertIsNone(ui.waterfall_timeline_grab_offset(slider[2] - 8, y, slider, 120, 300))
+            self.assertIsNone(ui.waterfall_timeline_grab_offset(x, live[3] - 3, slider, 0, 300))
+
     def test_anchored_view_uploads_only_after_scroll_or_theme_change(self):
         ui = self.ui
         with patch.object(ui, 'GL') as gl, patch.object(ui, 'WF_TEX_W', 4), \

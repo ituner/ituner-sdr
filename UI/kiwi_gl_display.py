@@ -4801,7 +4801,8 @@ def is_waterfall_history_drag(start_x, start_y, x, y, args):
 def waterfall_timeline_box():
     right = rf_canvas_width() - 62
     bottom = LOGICAL_H - BOTTOM_STATUS_H - BOTTOM_RULER_H - 18
-    return right - 116, WATERFALL_ACTIONS_TOP, right, bottom
+    top = 8 if home_rail_hidden() else WATERFALL_ACTIONS_TOP
+    return right - 176, top, right, bottom
 
 
 def waterfall_live_entry_box():
@@ -4822,12 +4823,12 @@ def waterfall_history_action_at(x, y, timeline, *, live_entry_enabled=False, mod
 
 
 def waterfall_timeline_track(box):
-    return box[1] + 104, box[3] - 22
+    return box[1] + 116, box[3] - 28
 
 
 def waterfall_timeline_live_box(box):
     top, _bottom = waterfall_timeline_track(box)
-    return box[0], top - 56, box[2], top
+    return box[0], top - 68, box[2], top
 
 
 def waterfall_timeline_released_at_live(x, y, box):
@@ -4839,6 +4840,21 @@ def waterfall_timeline_released_at_live(x, y, box):
 def waterfall_timeline_age(y, box, seconds):
     top, bottom = waterfall_timeline_track(box)
     return seconds * clamp((y - top) / (bottom - top), 0.0, 1.0)
+
+
+def waterfall_timeline_thumb_box(box, age, seconds):
+    top, bottom = waterfall_timeline_track(box)
+    center = top + (bottom - top) * clamp(age / seconds, 0.0, 1.0)
+    x = box[0] + 44
+    return x - 31, center - 21, x + 31, center + 21
+
+
+def waterfall_timeline_grab_offset(x, y, box, age, seconds):
+    top, _bottom = waterfall_timeline_track(box)
+    thumb = waterfall_timeline_thumb_box(box, age, seconds)
+    if y > top and contains_with_guard(thumb, x, y, guard=8):
+        return y - (thumb[1] + thumb[3]) / 2
+    return None
 
 
 def draw_waterfall_live_entry(text_cache, enabled):
@@ -4857,35 +4873,42 @@ def draw_waterfall_live_entry(text_cache, enabled):
 def draw_waterfall_history_review(text_cache, history, now, slider, playing):
     age = history.age(now)
     seconds = int(age)
-    draw_logical_rect(*slider, (12, 22, 29, 230))
+    draw_logical_rounded_rect(*slider, 12, (12, 22, 29, 235))
     center_x = (slider[0] + slider[2]) / 2
-    draw_text(text_cache, center_x, slider[1] + 16, "REPLAY" if playing else "HISTORY",
-              APP_UI_STYLE.palette.text, 18, True, False, "cm")
-    draw_text(text_cache, center_x, slider[1] + 39, f"{seconds // 60}:{seconds % 60:02d} AGO",
-              APP_UI_STYLE.palette.secondary_text, 16, True, False, "cm")
+    draw_text(text_cache, center_x, slider[1] + 14, "REPLAY" if playing else "HISTORY",
+              APP_UI_STYLE.palette.text, 20, True, False, "cm")
+    draw_text(text_cache, center_x, slider[1] + 36, f"{seconds // 60}:{seconds % 60:02d} AGO",
+              APP_UI_STYLE.palette.secondary_text, 18, True, False, "cm")
     top, bottom = waterfall_timeline_track(slider)
-    track_x = slider[0] + 22
+    thumb = waterfall_timeline_thumb_box(slider, age, history.seconds)
+    track_x = (thumb[0] + thumb[2]) / 2
     live_target = waterfall_timeline_live_box(slider)
     live_color = APP_UI_STYLE.palette.notice
-    if ui_button_pressed(live_target):
-        draw_logical_rect(*live_target, (39, 78, 69, 130))
-    draw_logical_line(track_x, top - 12, track_x, top, live_color, 3)
-    draw_logical_circle(track_x, top - 17, 11, (*live_color[:3], 42), segments=24)
-    draw_logical_circle(track_x, top - 17, 7, live_color, segments=24, outline=True, width=2)
-    draw_logical_circle(track_x, top - 17, 3, live_color, segments=16)
-    draw_text(text_cache, track_x + 20, top - 17, "LIVE", live_color, 18, True, False, "lm")
+    pressed = ui_button_pressed(live_target)
+    live_y = top - 37
+    live_fill = (*live_color[:3], 70 if pressed else 33)
+    draw_logical_rounded_rect(slider[0] + 8, live_target[1] + 4, slider[2] - 8, top - 21,
+                              12, live_fill, (*live_color[:3], 235 if pressed else 155), 2)
+    draw_logical_line(track_x, live_y + 14, track_x, top, live_color, 3)
+    draw_logical_circle(track_x, live_y, 14, (*live_color[:3], 55), segments=24)
+    draw_logical_circle(track_x, live_y, 9, live_color, segments=24, outline=True, width=2)
+    draw_logical_circle(track_x, live_y, 4, live_color, segments=18)
+    draw_text(text_cache, track_x + 30, live_y, "LIVE", live_color, 26, True, False, "lm")
     available = history.available_age(now)
     available_y = top + (bottom - top) * available / history.seconds
-    head_y = top + (bottom - top) * min(age / history.seconds, 1)
-    draw_logical_line(track_x, top, track_x, bottom, (66, 81, 89, 255), 4)
+    draw_logical_line(track_x, top, track_x, bottom, (66, 81, 89, 255), 8)
     draw_logical_line(track_x, top, track_x, available_y,
-                      themed_instrument_color("slider_fill", (80, 226, 164, 235)), 4)
+                      themed_instrument_color("slider_fill", (80, 226, 164, 235)), 8)
     for minute in range(1, 6):
         y = top + (bottom - top) * minute / 5
-        draw_logical_line(track_x + 6, y, track_x + 12, y, (148, 166, 172, 255), 1)
-        draw_text(text_cache, track_x + 20, y, f"−{minute}m",
-                  APP_UI_STYLE.palette.secondary_text, 16, False, False, "lm")
-    draw_logical_rect(track_x - 10, head_y - 4, track_x + 10, head_y + 4, (229, 246, 246, 255))
+        draw_logical_line(track_x + 13, y, track_x + 32, y, (148, 166, 172, 255), 2)
+        draw_text(text_cache, track_x + 44, y, f"−{minute}m",
+                  APP_UI_STYLE.palette.secondary_text, 20, True, False, "lm")
+    draw_logical_rounded_rect(*thumb, 12, (221, 243, 242, 255), (69, 109, 112, 255), 2)
+    head_y = (thumb[1] + thumb[3]) / 2
+    for offset in (-5, 0, 5):
+        draw_logical_line(track_x - 13, head_y + offset, track_x + 13, head_y + offset,
+                          (57, 88, 92, 255), 2)
 
 
 def swipe_effective_sensitivity(speed_px_s, args):
@@ -25304,6 +25327,8 @@ def main():
     band_button_drawn = False
     history_swipe_enabled = False
     history_timeline = None
+    history_seek_started_at = 0.0
+    history_seek_offset = 0.0
     tune_button_drawn = False
     catalog_stations = STATIONS
     all_stations = catalog_stations
@@ -27810,8 +27835,8 @@ def main():
     def seek_waterfall_history(y):
         if history_timeline:
             history = wf_texture.history
-            age = waterfall_timeline_age(y, history_timeline, history.seconds)
-            history.seek(time.monotonic() - age)
+            age = waterfall_timeline_age(y - history_seek_offset, history_timeline, history.seconds)
+            history.seek(history_seek_started_at - age)
 
     def muted_rf_notice_visible():
         """Keep mute visible over live RF, including drawers and modal previews."""
@@ -28881,7 +28906,14 @@ def main():
                                 scope_drag_eligible = False
                                 if gesture == "waterfall_history_seek":
                                     audio_history.stop()
-                                    seek_waterfall_history(y)
+                                    history_seek_started_at = time.monotonic()
+                                    history = wf_texture.history
+                                    grab = waterfall_timeline_grab_offset(
+                                        x, y, history_timeline, history.age(history_seek_started_at), history.seconds,
+                                    )
+                                    history_seek_offset = grab if grab is not None else 0.0
+                                    if grab is None:
+                                        seek_waterfall_history(y)
                             elif waterfall_band_touch(x,y,band_button_drawn,modal_open=(
                                 menu_open or picker_open or dual_vfo_open or network_panel_open
                                 or network_password_open or tests_panel_open or rtl_lab_open
@@ -29720,7 +29752,9 @@ def main():
                         elif touch_started and gesture in ("waterfall_history_seek", "waterfall_history_drag"):
                             if wf_texture.history.reviewing:
                                 if (gesture == "waterfall_history_seek" and history_timeline
-                                        and waterfall_timeline_released_at_live(x, y, history_timeline)):
+                                        and waterfall_timeline_released_at_live(
+                                            x, min(y, y - history_seek_offset), history_timeline,
+                                        )):
                                     wf_texture.history.live()
                                 elif audio_history.start(wf_texture.history.timestamp(), time.monotonic()):
                                     print("gl waterfall audio replay started", flush=True)
@@ -32933,8 +32967,9 @@ def main():
                 history_swipe_enabled = history_available and history.first < history.next
                 if history_available and history.reviewing:
                     history_timeline = waterfall_timeline_box()
+                    timeline_now = history_seek_started_at if gesture == "waterfall_history_seek" else now
                     draw_waterfall_history_review(
-                        text_cache, history, now, history_timeline, replay_position is not None,
+                        text_cache, history, timeline_now, history_timeline, replay_position is not None,
                     )
                     if spectrum_enabled and spectrum_h >= 40:
                         draw_text(text_cache, 90, 24, "LIVE SPECTRUM",
