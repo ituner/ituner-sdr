@@ -5,6 +5,7 @@ import time
 
 
 MAX_REVIEW_MAGNIFICATION = 64
+HISTORY_SECONDS = 300
 
 
 @lru_cache(maxsize=16)
@@ -53,7 +54,7 @@ class WaterfallHistory:
     A ring provides O(1) insertion and viewport lookup; duplicate presentation
     rows and bursts within one sampling bucket do not inflate RAM use.
     """
-    def __init__(self, width, seconds=300, max_fps=30):
+    def __init__(self, width, seconds=HISTORY_SECONDS, max_fps=30):
         self.width = width
         self.seconds = seconds
         self.max_fps = max_fps
@@ -72,6 +73,7 @@ class WaterfallHistory:
 
     def live(self):
         self.anchor = None
+        self.partial_view = False
         self.last_interaction_at = None
         self.review_view = None
         self.review_zoom_limits = None
@@ -132,7 +134,7 @@ class WaterfallHistory:
         if self.first == self.next:
             return None
         newest = self.next - 1
-        oldest_top = min(newest, self.first + max(1, int(height)) - 1)
+        oldest_top = self.first if self.partial_view else min(newest, self.first + max(1, int(height)) - 1)
         if self.anchor is not None:
             self.anchor = min(newest, max(oldest_top, self.anchor))
         return newest if self.anchor is None else self.anchor
@@ -155,6 +157,34 @@ class WaterfallHistory:
         return tuple(self.rows[i % self.capacity]
                      for i in range(top, max(self.first - 1, top - int(height)), -1))
 
-    def age(self, now, height):
+    def timestamp(self, height):
         top = self.top(height)
-        return 0 if top is None else max(0, now - self.rows[top % self.capacity].compact.captured_at)
+        return None if top is None else self.rows[top % self.capacity].compact.captured_at
+
+    def available_age(self, now):
+        if self.next - self.first < 2:
+            return 0.0
+        return min(self.seconds, max(0.0, now - self.rows[self.first % self.capacity].compact.captured_at))
+
+    def seek(self, timestamp, height, now, *, playing=False):
+        """Select the last row at or before a time on the capture clock."""
+        if self.first == self.next:
+            return
+        low, high = self.first, self.next
+        while low < high:
+            mid = (low + high) // 2
+            if self.rows[mid % self.capacity].compact.captured_at <= timestamp:
+                low = mid + 1
+            else:
+                high = mid
+        self.partial_view = True
+        self.anchor = low - 1
+        self.top(height)
+        if self.anchor == self.next - 1 and not playing:
+            self.live()
+        else:
+            self.last_interaction_at = now
+
+    def age(self, now, height):
+        timestamp = self.timestamp(height)
+        return 0 if timestamp is None else max(0, now - timestamp)

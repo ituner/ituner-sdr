@@ -1,0 +1,93 @@
+import io
+import struct
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from audio_history import AudioHistory
+
+
+def pcm(*samples):
+    return struct.pack(f"<{len(samples)}h", *samples)
+
+
+class AudioHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.history = AudioHistory()
+        self.owner = object()
+        self.history.bind(self.owner, "receiver")
+
+    def write(self, now, *samples, muted=False):
+        return self.history.speaker_pcm(self.owner, pcm(*samples), 200, 1, now, muted=muted)
+
+    def test_replays_selected_sample_and_keeps_recording_live(self):
+        self.assertEqual(self.write(0, 1, 2, 3, 4), pcm(1, 2, 3, 4))
+        self.write(.02, 5, 6, 7, 8)
+        self.assertTrue(self.history.start(.01, .04))
+        self.assertEqual(self.write(.04, 9, 10, 11, 12), pcm(3, 4, 5, 6))
+        cursor, finished = self.history.tick(.04)
+        self.assertAlmostEqual(cursor, .03)
+        self.assertFalse(finished)
+        self.assertEqual(self.write(.06, 13, 14, 15, 16), pcm(7, 8, 0, 0))
+        self.assertEqual(self.history.tick(.06), (None, True))
+        self.assertEqual(self.history.tick(.06), (None, False))
+        self.assertTrue(self.history.start(.04, .08))
+        self.assertEqual(self.write(.08, 17, 18, 19, 20), pcm(9, 10, 11, 12))
+
+    def test_records_mute_and_keeps_replay_muted_at_the_output(self):
+        self.write(0, 1, 2)
+        self.write(.01, 3, 4, muted=True)
+        self.assertTrue(self.history.start(0, .02))
+        self.assertEqual(self.write(.02, 5, 6, muted=True), pcm(0, 0))
+        self.assertEqual(self.write(.03, 7, 8), pcm(0, 0))
+
+    def test_source_change_and_late_close_leave_only_current_owner(self):
+        self.write(0, 1, 2)
+        new_owner = object()
+        self.history.bind(new_owner, "next receiver")
+        self.history.unbind(self.owner)
+        self.write(.01, 3, 4)
+        self.assertFalse(self.history.can_play(0, .02))
+        self.history.speaker_pcm(new_owner, pcm(5, 6), 200, 1, .02)
+        self.assertTrue(self.history.can_play(.02, .025))
+
+    def test_age_and_byte_limit(self):
+        self.history = AudioHistory(seconds=1, max_bytes=4)
+        self.history.bind(self.owner, "receiver")
+        self.write(0, 1, 2)
+        self.write(.01, 3, 4)
+        self.assertFalse(self.history.can_play(0, .01))
+        self.assertTrue(self.history.can_play(.01, .01))
+        self.history.tick(1.1)
+        self.assertFalse(self.history.can_play(.01, 1.1))
+
+    def test_gap_is_silent_and_mono_blocks_can_play_in_stereo(self):
+        self.write(0, 100, 200)
+        self.write(.02, 300, 400)
+        self.assertTrue(self.history.start(.005, .03))
+        output = self.history.speaker_pcm(self.owner, pcm(9, 9, 9, 9, 9, 9, 9, 9), 200, 2, .03)
+        self.assertEqual(output, pcm(200, 200, 0, 0, 0, 0, 300, 300))
+
+    def test_buffered_player_replays_through_its_existing_sink(self):
+        from kiwi_gl_display import BufferedAudioPlayer, SharedState
+
+        state = SharedState("127.0.0.1:8073", 7100, 6, -95, 142, 245, 4, "am", False)
+        state.audio_history = self.history
+        player = BufferedAudioPlayer.__new__(BufferedAudioPlayer)
+        player.state = state
+        player.audio_history = self.history
+        player.rate = 200
+        player.channels = 1
+        player.player = SimpleNamespace(stdin=io.BytesIO())
+        player._smooth_concealment_edge = lambda audio, *args: audio
+        player._bind_history()
+        with patch("kiwi_gl_display.time.monotonic", side_effect=(0, .01, .02)):
+            player._write(pcm(1, 2))
+            self.assertTrue(self.history.start(0, .01))
+            player._write(pcm(3, 4))
+            player._write(pcm(5, 6))
+        self.assertEqual(player.player.stdin.getvalue(), pcm(1, 2, 1, 2, 5, 6))
+
+
+if __name__ == "__main__":
+    unittest.main()

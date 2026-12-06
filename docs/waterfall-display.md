@@ -37,32 +37,39 @@ selected settings; hiding the image does not discard its rows.
 
 ## Five-minute scrollback
 
-On HOME, drag upward on the waterfall to inspect older traces; drag downward
-for newer traces. The floating LIVE button shows how far the top row is behind
-reception and returns immediately to the newest trace. Incoming reception and
-audio continue while browsing. A historical trace tap does not tune; a horizontal
-drag returns to live tuning. Hold-then-drag still resizes the spectrum.
+On HOME, tap HISTORY or swipe vertically on the waterfall to open the timeline.
+Tap or drag the timeline to select a time, from five minutes ago to Live. The
+highlighted segment shows how much history has accumulated. LIVE displays how
+far back you are. Tap it to close the timeline and return to current reception.
+A horizontal drag on the waterfall returns to live tuning. To resize the
+spectrum on the LCD, start a hold-and-drag in the spectrum pane or at its lower
+edge with the timeline closed.
 TUNE and SCAN stay in place with disabled styling while reviewing history or
 when unavailable; touching a disabled action does not tune or start a scan.
 Turn Zoom to magnify the recorded frequency span while keeping the selected
 time and the live receiver tuning. Zoom and the frequency ruler return to the
 live view with the LIVE button. Magnification uses the bins already captured.
-After five seconds without interaction, the waterfall automatically resumes
-LIVE. Touching, dragging or turning Zoom restarts this timer. Both manual and automatic
-returns show LIVE ENABLED in the Zoom notification's position, style and fade.
+Tap PLAY AUDIO to hear the selected time. The waterfall advances with the audio
+and both return to live at the end of the selection. STOP AUDIO pauses the review
+at its current time and returns the speaker to live reception. Scrubbing stops
+replay so you can select a different time. Live reception keeps filling both
+buffers using the existing audio and waterfall connections. After five seconds
+without interaction or active replay, a historical view returns to Live.
 
-History is RAM-only and expires after five minutes, including during stream
-pauses. Changing receiver clears it. Each captured row retains its frequency
+History is RAM-only and expires after five minutes. Changing receiver, pausing
+the stream or restarting starts a new history. Each captured row retains its frequency
 mapping and original palette. The buffer stores one byte per column at up to
 30 distinct rows/second; repeated presentation rows are not duplicated. At
 1,280 columns the maximum pixel payload is about 11.5 MB, plus row metadata.
-Slower sources retain fewer rows. History becomes scrollable once it exceeds
-the visible waterfall height. This is visual history, not audio replay.
+Slower sources retain fewer rows. Audio history records the PCM sent to the
+main speaker output with its local playback timestamp. Five minutes of 12 kHz
+mono audio take about 7.2 MB plus metadata. Playback is available for times
+where both a waterfall row and audio are retained.
 
 The live GPU texture stays small. A separate viewport texture is allocated only
-when reviewing history, and rebuilt only after scrolling, expiry, or resizing;
-changes to the theme recolour only that viewport. Incoming rows do not trigger
-historical uploads. Drag uploads are capped at 30 Hz. Hidden waterfall views continue collecting rows when the
+when reviewing history. Small forward steps upload just the new rows, while
+larger seeks, expiry and resizing can rebuild the viewport. Incoming live rows
+do not move an anchored view. Drag uploads are capped at 30 Hz. Hidden waterfall views continue collecting rows when the
 source supplies them; sources suspended by a full-screen workspace have gaps.
 
 ## Adaptive row playback

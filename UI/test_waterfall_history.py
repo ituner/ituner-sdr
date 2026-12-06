@@ -88,6 +88,20 @@ class HistoryTests(unittest.TestCase):
         self.assertFalse(history.reviewing)
         self.assertEqual(history.window(4)[0].center_khz, 9000)
 
+    def test_timestamp_seek_can_reach_oldest_row_and_play_forward(self):
+        history = WaterfallHistory(4)
+        for i in range(20):
+            history.append(row(i), 7100, 40, i)
+        history.seek(0, 10, 20)
+        self.assertEqual(history.timestamp(10), 0)
+        self.assertEqual(len(history.window(10)), 1)
+        history.zoom_review(7100, 40, 2, 21)
+        history.seek(4.5, 10, 22, playing=True)
+        self.assertEqual(history.timestamp(10), 4)
+        self.assertEqual(history.review_view, (7100, 20))
+        history.seek(30, 10, 24)
+        self.assertFalse(history.reviewing)
+
     def test_expiry_clamps_oldest_view_even_without_new_data(self):
         history = WaterfallHistory(4, seconds=10)
         for i in range(11):
@@ -224,6 +238,19 @@ class HistoryDisplayTests(unittest.TestCase):
         self.assertFalse(ui.waterfall_history_touch(x, y, True, modal_open=True))
         self.assertTrue(ui.waterfall_history_touch(x, y, True))
         self.assertLess(x1, ui.carrier_waterfall_box()[0])
+
+    def test_timeline_and_audio_own_separate_touch_targets(self):
+        ui = self.ui
+        slider, audio = ui.waterfall_timeline_boxes()
+        for box, action in ((slider, "waterfall_history_seek"), (audio, "waterfall_history_audio")):
+            x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            self.assertGreaterEqual(box[3] - box[1], 56)
+            self.assertEqual(ui.waterfall_history_action_at(x, y, True, True), action)
+            self.assertIsNone(ui.waterfall_history_action_at(x, y, True, False))
+            self.assertIsNone(ui.waterfall_history_action_at(x, y, True, True, modal_open=True))
+        oldest, newest = ui.waterfall_timeline_track(slider)
+        self.assertEqual(ui.waterfall_timeline_age(oldest, 300), 300)
+        self.assertEqual(ui.waterfall_timeline_age(newest, 300), 0)
 
     def test_anchored_view_uploads_only_after_scroll_or_theme_change(self):
         ui = self.ui
