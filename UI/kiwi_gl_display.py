@@ -4800,7 +4800,7 @@ def is_waterfall_history_drag(start_x, start_y, x, y, args):
 
 def waterfall_timeline_box():
     right = rf_canvas_width() - 62
-    bottom = LOGICAL_H - BOTTOM_STATUS_H - BOTTOM_RULER_H - 32
+    bottom = LOGICAL_H - BOTTOM_STATUS_H - BOTTOM_RULER_H - 48
     top = 16 if home_rail_hidden() else max(16, WATERFALL_ACTIONS_TOP)
     return right - 176, top, right, bottom
 
@@ -4851,12 +4851,12 @@ def waterfall_timeline_thumb_box(box, age, seconds):
     top, bottom = waterfall_timeline_track(box)
     center = top + (bottom - top) * clamp(age / seconds, 0.0, 1.0)
     x = box[0] + 44
-    return x - 31, center - 21, x + 31, center + 21
+    return x - 31, center - 18, x + 31, center + 18
 
 
 def waterfall_timeline_grab_offset(x, y, box, age, seconds):
     thumb = waterfall_timeline_thumb_box(box, age, seconds)
-    if not waterfall_timeline_released_at_live(x, y, box) and contains_with_guard(thumb, x, y, guard=8):
+    if not waterfall_timeline_released_at_live(x, y, box) and contains_with_guard(thumb, x, y, guard=10):
         return y - (thumb[1] + thumb[3]) / 2
     return None
 
@@ -4893,12 +4893,13 @@ def draw_waterfall_history_review(text_cache, history, now, slider, playing):
     live_y = (live_face[1] + live_face[3]) / 2
     live_fill = (*live_color[:3], 70 if pressed else 33)
     draw_logical_rounded_rect(*live_face,
-                              12, live_fill, (*live_color[:3], 235 if pressed else 155), 2)
+                              APP_UI_STYLE.button.radius, live_fill, (*live_color[:3], 235 if pressed else 155), 2)
     draw_logical_line(track_x, live_face[3] + 5, track_x, top, live_color, 3)
     draw_logical_circle(track_x, live_y, 14, (*live_color[:3], 55), segments=24)
     draw_logical_circle(track_x, live_y, 9, live_color, segments=24, outline=True, width=2)
     draw_logical_circle(track_x, live_y, 4, live_color, segments=18)
-    draw_text(text_cache, track_x + 30, live_y, "LIVE", live_color, 26, True, False, "lm")
+    draw_text(text_cache, track_x + 30, live_y, "LIVE", live_color, 20, True, False, "lm",
+              family=APP_UI_STYLE.button.font_family)
     available = history.available_age(now)
     available_y = top + (bottom - top) * available / history.seconds
     draw_logical_line(track_x, top, track_x, bottom, (66, 81, 89, 255), 8)
@@ -4909,11 +4910,15 @@ def draw_waterfall_history_review(text_cache, history, now, slider, playing):
         draw_logical_line(track_x + 13, y, track_x + 32, y, (148, 166, 172, 255), 2)
         draw_text(text_cache, track_x + 44, y, f"−{minute}m",
                   APP_UI_STYLE.palette.secondary_text, 20, True, False, "lm")
-    draw_logical_rounded_rect(*thumb, 12, (221, 243, 242, 255), (69, 109, 112, 255), 2)
+    palette = APP_UI_STYLE.palette
+    thumb_mix = .66 if ui_button_pressed(thumb) else .54
+    thumb_rgb = tuple(round(track + (highlight - track) * thumb_mix)
+                      for track, highlight in zip(palette.slider_track[:3], palette.slider_thumb[:3]))
+    draw_logical_rounded_rect(*thumb, APP_UI_STYLE.button.radius, (*thumb_rgb, 255), palette.section_border, 2)
     head_y = (thumb[1] + thumb[3]) / 2
     for offset in (-5, 0, 5):
         draw_logical_line(track_x - 13, head_y + offset, track_x + 13, head_y + offset,
-                          (57, 88, 92, 255), 2)
+                          palette.slider_track, 2)
 
 
 def swipe_effective_sensitivity(speed_px_s, args):

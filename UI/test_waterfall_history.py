@@ -248,14 +248,20 @@ class HistoryDisplayTests(unittest.TestCase):
         face = ui.waterfall_timeline_live_face(slider)
         self.assertGreaterEqual(face[1] - (slider[1] + 51), 12)
         self.assertGreaterEqual(ui.waterfall_timeline_thumb_box(slider, 0, 300)[1] - face[3], 8)
-        with patch.object(ui, "draw_text") as text, patch.object(ui, "draw_logical_rounded_rect"), \
+        with patch.object(ui, "draw_text") as text, patch.object(ui, "draw_logical_rounded_rect") as panels, \
                 patch.object(ui, "draw_logical_line"), patch.object(ui, "draw_logical_circle") as circles:
             history = WaterfallHistory(4)
             ui.draw_waterfall_history_review(None, history, 0, slider, False)
-        live_label = next(entry.args for entry in text.call_args_list if entry.args[3] == "LIVE")
+        live_label = next(entry for entry in text.call_args_list if entry.args[3] == "LIVE")
+        history_label = next(entry for entry in text.call_args_list if entry.args[3] == "HISTORY")
         center_y = (face[1] + face[3]) / 2
-        self.assertEqual(live_label[2], center_y)
+        self.assertEqual(live_label.args[2], center_y)
+        self.assertEqual(live_label.args[5], history_label.args[5])
+        self.assertEqual(live_label.kwargs["family"], ui.APP_UI_STYLE.button.font_family)
         self.assertTrue(all(entry.args[1] == center_y for entry in circles.call_args_list))
+        self.assertEqual(panels.call_args_list[1].args[4], ui.APP_UI_STYLE.button.radius)
+        thumb_fill = panels.call_args_list[-1].args[5]
+        self.assertLess(sum(thumb_fill[:3]), sum(ui.APP_UI_STYLE.palette.slider_thumb[:3]))
 
     def test_tapping_live_opens_history_in_both_waterfall_widths(self):
         ui = self.ui
@@ -303,11 +309,12 @@ class HistoryDisplayTests(unittest.TestCase):
             self.assertGreaterEqual(live[3] - live[1], 64)
             thumb = ui.waterfall_timeline_thumb_box(slider, 120, 300)
             self.assertGreaterEqual(thumb[2] - thumb[0], 56)
-            self.assertGreaterEqual(thumb[3] - thumb[1], 40)
+            self.assertGreaterEqual(thumb[3] - thumb[1], 36)
             x = (thumb[0] + thumb[2]) / 2
             y = (thumb[1] + thumb[3]) / 2 + 16
             offset = ui.waterfall_timeline_grab_offset(x, y, slider, 120, 300)
             self.assertAlmostEqual(offset, 16)
+            self.assertAlmostEqual(ui.waterfall_timeline_grab_offset(x, y + 11, slider, 120, 300), 27)
             self.assertAlmostEqual(ui.waterfall_timeline_age(y - offset, slider, 300), 120)
             self.assertIsNone(ui.waterfall_timeline_grab_offset(slider[2] - 8, y, slider, 120, 300))
             self.assertIsNone(ui.waterfall_timeline_grab_offset(x, live[3] - 3, slider, 0, 300))
