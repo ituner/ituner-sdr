@@ -4798,25 +4798,18 @@ def is_waterfall_history_drag(start_x, start_y, x, y, args):
     return dy >= max(args.swipe_start_px, WATERFALL_DRAG_START_PX) and dy > dx * WATERFALL_HORIZONTAL_DRAG_RATIO
 
 
-def waterfall_history_back_box():
-    _x0, y0, right, y1 = stream_waterfall_box()
-    return right - 172, y0, right, y1
-
-
 def waterfall_timeline_boxes():
     right = rf_canvas_width() - 62
     bottom = LOGICAL_H - BOTTOM_STATUS_H - BOTTOM_RULER_H - 18
-    top = waterfall_history_back_box()[3] + 10
-    return (right - 116, top, right, bottom - 76), (right - 116, bottom - 64, right, bottom)
+    return ((right - 116, WATERFALL_ACTIONS_TOP, right, bottom - 76),
+            (right - 116, bottom - 64, right, bottom))
 
 
 def waterfall_history_action_at(x, y, timeline_boxes, modal_open=False):
     if modal_open or timeline_boxes is None:
         return None
-    if contains_with_guard(waterfall_history_back_box(), x, y, guard=4):
-        return "waterfall_history_back"
     slider, audio = timeline_boxes
-    if contains(slider, x, y):
+    if contains(slider, x, y) and y >= waterfall_timeline_live_box(slider)[1]:
         return "waterfall_history_seek"
     if contains(audio, x, y):
         return "waterfall_history_audio"
@@ -4824,7 +4817,18 @@ def waterfall_history_action_at(x, y, timeline_boxes, modal_open=False):
 
 
 def waterfall_timeline_track(box):
-    return box[1] + 22, box[3] - 22
+    return box[1] + 104, box[3] - 22
+
+
+def waterfall_timeline_live_box(box):
+    top, _bottom = waterfall_timeline_track(box)
+    return box[0], top - 56, box[2], top
+
+
+def waterfall_timeline_released_at_live(x, y, box):
+    # A drag can finish above the endpoint as long as it stays in the timeline's lane.
+    top, _bottom = waterfall_timeline_track(box)
+    return box[0] <= x <= box[2] and y <= top
 
 
 def waterfall_timeline_age(y, box, seconds):
@@ -4835,29 +4839,32 @@ def waterfall_timeline_age(y, box, seconds):
 def draw_waterfall_history_review(text_cache, history, now, boxes, playing, audio_ready):
     age = history.age(now)
     seconds = int(age)
-    back = waterfall_history_back_box()
-    draw_waterfall_text_button(text_cache, back, "BACK TO LIVE")
-    title_right = back[0] - 16
-    title_center = (back[1] + back[3]) / 2
-    draw_logical_rect(title_right - 158, back[1], title_right + 8, back[3], (12, 22, 29, 230))
-    draw_text(text_cache, title_right - 8, title_center - 11, "HISTORY",
-              APP_UI_STYLE.palette.notice, 22, True, False, "rm")
-    draw_text(text_cache, title_right - 8, title_center + 14, f"{seconds // 60}:{seconds % 60:02d} AGO",
-              APP_UI_STYLE.palette.secondary_text, 18, True, False, "rm")
     slider, audio = boxes
     draw_logical_rect(*slider, (12, 22, 29, 230))
+    center_x = (slider[0] + slider[2]) / 2
+    draw_text(text_cache, center_x, slider[1] + 16, "HISTORY",
+              APP_UI_STYLE.palette.text, 18, True, False, "cm")
+    draw_text(text_cache, center_x, slider[1] + 39, f"{seconds // 60}:{seconds % 60:02d} AGO",
+              APP_UI_STYLE.palette.secondary_text, 16, True, False, "cm")
     top, bottom = waterfall_timeline_track(slider)
     track_x = slider[0] + 22
+    live_target = waterfall_timeline_live_box(slider)
+    live_color = APP_UI_STYLE.palette.notice
+    if ui_button_pressed(live_target):
+        draw_logical_rect(*live_target, (39, 78, 69, 130))
+    draw_logical_line(track_x, top - 17, track_x, top, live_color, 3)
+    draw_logical_circle(track_x, top - 17, 5, live_color, segments=18)
+    draw_text(text_cache, track_x + 20, top - 17, "LIVE", live_color, 18, True, False, "lm")
     available = history.available_age(now)
     available_y = top + (bottom - top) * available / history.seconds
     head_y = top + (bottom - top) * min(age / history.seconds, 1)
     draw_logical_line(track_x, top, track_x, bottom, (66, 81, 89, 255), 4)
     draw_logical_line(track_x, top, track_x, available_y,
                       themed_instrument_color("slider_fill", (80, 226, 164, 235)), 4)
-    for minute in range(6):
+    for minute in range(1, 6):
         y = top + (bottom - top) * minute / 5
         draw_logical_line(track_x + 6, y, track_x + 12, y, (148, 166, 172, 255), 1)
-        draw_text(text_cache, track_x + 20, y, f"−{minute}m" if minute else "Newest",
+        draw_text(text_cache, track_x + 20, y, f"−{minute}m",
                   APP_UI_STYLE.palette.secondary_text, 16, False, False, "lm")
     draw_logical_rect(track_x - 10, head_y - 4, track_x + 10, head_y + 4, (229, 246, 246, 255))
     draw_styled_two_line_button(
@@ -22086,7 +22093,7 @@ UI_CONFIRMATION_TONE_MIN_INTERVAL_SECONDS = 0.075
 _ui_confirmation_tone_last_at = 0.0
 _ui_confirmation_tone_payload = None
 VALUE_SLIDER_GESTURES = frozenset((
-    "passband_graph",
+    "passband_graph", "waterfall_history_seek",
     "audio_volume", "home_volume", "audio_squelch_level", "audio_denoise_level",
     "audio_voice_level", "audio_passband", "display_floor_slider", "display_ceiling_slider",
     "display_brightness_slider",
@@ -29667,10 +29674,8 @@ def main():
                             and gesture not in TOOLBOX_CONTINUOUS_GESTURES
                         ):
                             play_toolbox_confirmation_tone(args)
-                        if touch_started and gesture == "waterfall_history_back":
-                            if (history_timeline and confirmed_box_tap(waterfall_history_back_box(), start_x, start_y, x, y)
-                                    and max(abs(x - start_x), abs(y - start_y)) <= args.tap_px):
-                                audio_history.stop()
+                        if touch_started and gesture == "waterfall_history_seek":
+                            if history_timeline and waterfall_timeline_released_at_live(x, y, history_timeline[0]):
                                 wf_texture.history.live()
                                 wake_controls()
                         elif touch_started and gesture == "waterfall_history_audio":

@@ -213,21 +213,27 @@ class HistoryDisplayTests(unittest.TestCase):
         self.assertEqual(zoom(values, 40, 80, 0), (0, 0, 2, 4, 0))
         self.assertIs(zoom(values, 40, 80), values)
 
-    def test_back_touch_is_available_only_in_history(self):
+    def test_live_endpoint_shares_the_timeline_and_uses_its_release_point(self):
         ui = self.ui
         ui.configure_output(True)
-        back = ui.waterfall_history_back_box()
-        bx, by = (back[0] + back[2]) / 2, (back[1] + back[3]) / 2
         boxes = ui.waterfall_timeline_boxes()
-        self.assertIsNone(ui.waterfall_history_action_at(bx, by, None))
-        self.assertIsNone(ui.waterfall_history_action_at(bx, by, boxes, modal_open=True))
-        self.assertEqual(ui.waterfall_history_action_at(bx, by, boxes), "waterfall_history_back")
+        slider = boxes[0]
+        live = ui.waterfall_timeline_live_box(slider)
+        x, y = (live[0] + live[2]) / 2, (live[1] + live[3]) / 2
+        self.assertGreaterEqual(live[3] - live[1], 56)
+        self.assertIsNone(ui.waterfall_history_action_at(x, slider[1] + 10, boxes))
+        self.assertIsNone(ui.waterfall_history_action_at(x, y, None))
+        self.assertIsNone(ui.waterfall_history_action_at(x, y, boxes, modal_open=True))
+        self.assertEqual(ui.waterfall_history_action_at(x, y, boxes), "waterfall_history_seek")
+        self.assertTrue(ui.waterfall_timeline_released_at_live(x, y, slider))
+        self.assertTrue(ui.waterfall_timeline_released_at_live(x, slider[1] + 10, slider))
+        self.assertFalse(ui.waterfall_timeline_released_at_live(x, live[3] + 1, slider))
+        self.assertFalse(ui.waterfall_timeline_released_at_live(live[0] - 1, y, slider))
+        self.assertIn("waterfall_history_seek", ui.VALUE_SLIDER_GESTURES)
 
     def test_timeline_and_audio_own_separate_touch_targets(self):
         ui = self.ui
         slider, audio = ui.waterfall_timeline_boxes()
-        back = ui.waterfall_history_back_box()
-        self.assertGreater(slider[1], back[3])
         self.assertLess(slider[3], audio[1])
         self.assertGreaterEqual(slider[3] - slider[1], ui.LOGICAL_H * .6)
         for box, action in ((slider, "waterfall_history_seek"), (audio, "waterfall_history_audio")):
