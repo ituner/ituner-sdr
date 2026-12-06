@@ -151,9 +151,12 @@ class WaterfallHistory:
         return min(self.seconds, max(0.0, now - self.rows[self.first % self.capacity].compact.captured_at))
 
     def seek(self, timestamp):
-        """Select the last row at or before a time on the capture clock."""
+        """Select the last row at or before a time and return the clamped time."""
         if self.first == self.next:
-            return
+            return None
+        oldest = self.rows[self.first % self.capacity].compact.captured_at
+        newest = self.rows[(self.next - 1) % self.capacity].compact.captured_at
+        timestamp = min(newest, max(oldest, timestamp))
         low, high = self.first, self.next
         while low < high:
             mid = (low + high) // 2
@@ -162,6 +165,7 @@ class WaterfallHistory:
             else:
                 high = mid
         self.anchor = max(self.first, low - 1)
+        return timestamp
 
     def age(self, now):
         timestamp = self.timestamp()

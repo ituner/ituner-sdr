@@ -2,6 +2,7 @@
 from bisect import bisect_right
 from collections import deque
 from dataclasses import dataclass
+import math
 from operator import attrgetter
 import struct
 import threading
@@ -9,6 +10,9 @@ import threading
 from waterfall_history import HISTORY_SECONDS
 
 MAX_AUDIO_BYTES = 64 * 1024 * 1024
+MAX_SCRUB_SPEED = 4.0
+SCRUB_SPEED_SCALE = 8.0
+SCRUB_SETTLE_SECONDS = .045
 
 
 class TunedPCM(bytes):
@@ -29,6 +33,15 @@ class AudioBlock:
     tuned_khz: float | None = None
 
 
+@dataclass(slots=True)
+class Scrub:
+    target: float
+    updated_at: float
+    position: float
+    speed: float = 0.0
+    jumped: bool = False
+
+
 class AudioHistory:
     def __init__(self, seconds=HISTORY_SECONDS, max_bytes=MAX_AUDIO_BYTES):
         self.seconds = seconds
@@ -42,12 +55,14 @@ class AudioHistory:
         self._end = None
         self._last_write = None
         self._finished = False
+        self._scrub = None
         self._last_output = ()
-        self._was_replaying = False
+        self._output_mode = "live"
 
     def _stop(self):
         self._cursor = self._end = None
         self._finished = False
+        self._scrub = None
 
     def _select_source(self, source):
         if self._source != source:
@@ -64,7 +79,7 @@ class AudioHistory:
                 self._owner = owner
                 self._last_write = None
                 self._last_output = ()
-                self._was_replaying = False
+                self._output_mode = "live"
                 self._stop()
 
     def unbind(self, owner):
@@ -97,14 +112,52 @@ class AudioHistory:
                     return block.tuned_khz
         return None
 
+    def _play_at(self, timestamp, now):
+        self._cursor = self._end = None
+        self._finished = False
+        if not self._can_play(timestamp, now):
+            return False
+        self._cursor = timestamp
+        self._end = self._blocks[-1].end
+        return True
+
     def start(self, timestamp, now):
         with self._lock:
-            if not self._can_play(timestamp, now):
-                return False
-            self._cursor = timestamp
-            self._end = self._blocks[-1].end
+            self._scrub = None
+            return self._play_at(timestamp, now)
+
+    def begin_scrub(self, timestamp, now, *, keep_playing=False):
+        with self._lock:
+            self._scrub = Scrub(timestamp, now, timestamp)
+            if not keep_playing or self._cursor is None:
+                self._play_at(timestamp, now)
+
+    def scrub_to(self, timestamp, now):
+        """Replace the current audition target without queuing seeks."""
+        with self._lock:
+            scrub = self._scrub
+            if scrub is None:
+                self._scrub = Scrub(timestamp, now, timestamp)
+                self._play_at(timestamp, now)
+                return
+            distance = timestamp - scrub.target
+            if not distance:
+                return
+            # A few pixels can span seconds on the full five-minute scale.
+            # Use a slower audible rate while keeping the cue at the finger.
+            speed = abs(distance) / (SCRUB_SPEED_SCALE * max(.016, now - scrub.updated_at))
+            speed = math.copysign(min(MAX_SCRUB_SPEED, max(.25, speed)), distance)
+            scrub.jumped |= abs(timestamp - scrub.position) > .003 or speed * scrub.speed <= 0
+            scrub.target, scrub.updated_at, scrub.position, scrub.speed = timestamp, now, timestamp, speed
+            self._cursor = self._end = None
             self._finished = False
-            return True
+
+    def end_scrub(self, now):
+        with self._lock:
+            scrub, self._scrub = self._scrub, None
+            if scrub is not None and scrub.speed:
+                self._play_at(scrub.target, now)
+            return self._cursor is not None
 
     def stop(self):
         with self._lock:
@@ -115,14 +168,14 @@ class AudioHistory:
         with self._lock:
             self._expire(now)
             if self._cursor is not None and not self._can_play(self._cursor, now):
-                self._stop()
+                self._cursor = self._end = None
             finished = self._finished
             self._finished = False
             return self._cursor, finished
 
-    def _read(self, start, frames, rate, channels):
+    def _read(self, start, frames, rate, channels, limit):
         output = bytearray(frames * channels * 2)
-        end = min(start + frames / rate, self._end)
+        end = min(start + frames / rate, limit)
         index = max(0, bisect_right(self._blocks, start, key=attrgetter('start')) - 1)
         for i in range(index, len(self._blocks)):
             block = self._blocks[i]
@@ -142,6 +195,27 @@ class AudioHistory:
                 output[offset:offset + len(data)] = data
             else:
                 self._convert_segment(output, block, start, first, last, rate, channels)
+        return bytes(output)
+
+    def _read_scrub(self, position, speed, frames, rate, channels):
+        # Read one forward PCM window, then interpolate it at a signed rate.
+        # The window is bounded by the output quantum and maximum scrub speed.
+        travel = (frames - 1) * speed
+        start = position + min(0, travel) / rate
+        size = math.ceil(abs(travel)) + 2
+        data = self._read(start, size, rate, channels, self._blocks[-1].end)
+        source = struct.unpack(f"<{size * channels}h", data)
+        output = bytearray(frames * channels * 2)
+        offset = max(0, -travel)
+        for frame in range(frames):
+            index = max(0, offset + frame * speed)
+            left = int(index)
+            fraction = index - left
+            for channel in range(channels):
+                sample = source[left * channels + channel]
+                following = source[(left + 1) * channels + channel]
+                struct.pack_into("<h", output, (frame * channels + channel) * 2,
+                                 round(sample + (following - sample) * fraction))
         return bytes(output)
 
     @staticmethod
@@ -177,15 +251,29 @@ class AudioHistory:
             self._bytes += len(captured)
             self._last_write = now
             self._expire(now)
-            replaying = self._cursor is not None
+            scrub = self._scrub
+            if scrub is not None and scrub.speed and now - scrub.updated_at >= max(period, SCRUB_SETTLE_SECONDS):
+                scrub.speed = 0.0
+                self._play_at(scrub.target, now)
+            mode = "live"
+            jumped = False
             output = live_pcm
-            if replaying:
-                output = bytes(len(live_pcm)) if muted else self._read(self._cursor, frames, rate, channels)
+            if scrub is not None and scrub.speed:
+                mode = "scrub"
+                jumped = scrub.jumped
+                scrub.jumped = False
+                output = (bytes(len(live_pcm)) if muted else
+                          self._read_scrub(scrub.position, scrub.speed, frames, rate, channels))
+                scrub.position += period * scrub.speed
+            elif self._cursor is not None:
+                mode = "replay"
+                output = (bytes(len(live_pcm)) if muted else
+                          self._read(self._cursor, frames, rate, channels, self._end))
                 self._cursor += period
                 if self._cursor >= self._end - 1e-9:
-                    self._stop()
+                    self._cursor = self._end = None
                     self._finished = True
-            if replaying != self._was_replaying and not muted and len(self._last_output) == channels:
+            if (mode != self._output_mode or jumped) and not muted and len(self._last_output) == channels:
                 output = bytearray(output)
                 fade_frames = min(frames, max(1, rate // 200))
                 for frame in range(fade_frames):
@@ -196,5 +284,5 @@ class AudioHistory:
                         struct.pack_into('<h', output, offset, round(previous * (1 - gain) + sample * gain))
                 output = bytes(output)
             self._last_output = (0,) * channels if muted else struct.unpack_from('<' + 'h' * channels, output, len(output) - 2 * channels)
-            self._was_replaying = replaying
+            self._output_mode = mode
             return output

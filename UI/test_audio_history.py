@@ -69,6 +69,40 @@ class AudioHistoryTests(unittest.TestCase):
         output = self.history.speaker_pcm(self.owner, pcm(9, 9, 9, 9, 9, 9, 9, 9), 200, 2, .03)
         self.assertEqual(output, pcm(200, 200, 0, 0, 0, 0, 300, 300))
 
+    def test_scrub_reverses_and_resumes_at_the_latest_cue_while_held(self):
+        for frame in range(0, 200, 4):
+            self.write(frame / 200, *range(frame, frame + 4))
+        self.history.begin_scrub(.25, 1.0)
+        self.history.scrub_to(.41, 1.02)
+        self.assertEqual(self.write(1.02, 500, 500, 500, 500), pcm(82, 83, 84, 85))
+        self.history.scrub_to(.25, 1.04)
+        self.assertEqual(self.write(1.04, 500, 500, 500, 500), pcm(50, 49, 48, 47))
+        self.assertEqual(self.history.tick(1.04), (None, False))
+        self.history.scrub_to(.25, 1.08)  # Identical touch reports do not defer playback.
+        self.assertEqual(self.write(1.09, 500, 500, 500, 500), pcm(50, 51, 52, 53))
+        self.assertAlmostEqual(self.history.tick(1.09)[0], .27)
+        self.assertTrue(self.history.end_scrub(1.10))
+        self.assertEqual(self.write(1.11, 500, 500, 500, 500), pcm(54, 55, 56, 57))
+
+    def test_scrub_uses_latest_target_caps_large_jumps_and_plays_on_release(self):
+        for frame in range(0, 200, 4):
+            self.write(frame / 200, *range(frame, frame + 4))
+        self.history.begin_scrub(.25, 1.0)
+        self.history.scrub_to(.30, 1.001)
+        self.history.scrub_to(.88, 1.002)
+        self.assertEqual(self.write(1.02, 500, 500, 500, 500), pcm(176, 180, 184, 188))
+        self.assertTrue(self.history.end_scrub(1.021))
+        self.assertEqual(self.write(1.04, 500, 500, 500, 500), pcm(176, 177, 178, 179))
+
+    def test_grabbing_current_thumb_keeps_the_existing_playback_position(self):
+        self.write(0, 1, 2, 3, 4)
+        self.write(.02, 5, 6, 7, 8)
+        self.assertTrue(self.history.start(0, .04))
+        self.assertEqual(self.write(.04, 10, 10, 10, 10), pcm(1, 2, 3, 4))
+        self.history.begin_scrub(.015, .05, keep_playing=True)
+        self.assertTrue(self.history.end_scrub(.055))
+        self.assertEqual(self.write(.06, 10, 10, 10, 10), pcm(5, 6, 7, 8))
+
     def test_recorded_tune_follows_the_replay_cursor_across_a_retune(self):
         self.write(0, 1, 2, tuned_khz=7100)
         self.write(.01, 3, 4)

@@ -81,10 +81,10 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(history.timestamp(), 0)
         self.assertEqual(len(history.window(10)), 1)
         history.zoom_review(2)
-        history.seek(4.5)
+        self.assertEqual(history.seek(4.5), 4.5)
         self.assertEqual(history.timestamp(), 4)
         self.assertEqual(history.review_view, (7100, 20))
-        history.seek(30)
+        self.assertEqual(history.seek(30), 19)
         self.assertEqual(history.timestamp(), 19)
         self.assertTrue(history.reviewing)
 

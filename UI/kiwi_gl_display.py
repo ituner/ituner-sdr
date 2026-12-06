@@ -22177,6 +22177,7 @@ VALUE_SLIDER_GESTURES = frozenset((
 ))
 TOOLBOX_CONTINUOUS_GESTURES = frozenset((
     "passband_graph",
+    "waterfall_history_seek",
     "display_readonly",  # Auto/Off level instruments never act on touches.
     "audio_header",  # Quiet title, with no button action or confirmation tone.
     "audio_test",
@@ -25360,6 +25361,8 @@ def main():
     history_timeline = None
     history_seek_started_at = 0.0
     history_seek_offset = 0.0
+    history_seek_y = 0.0
+    history_scrub_time = None
     tune_button_drawn = False
     tune_candidate_drawn = None
     tune_candidate_at_press = None
@@ -27865,11 +27868,21 @@ def main():
         return not (usb_station_view.open or home_screen_blocked(include_home_overlays=include_home_overlays) or picker_open or seek_view.open
                     or adsb_workspace.open or vhf_workspace.open)
 
-    def seek_waterfall_history(y):
+    def seek_waterfall_history(y, *, initial=False, keep_playing=False):
+        nonlocal history_seek_y, history_scrub_time
         if history_timeline:
+            if not initial and abs(y - history_seek_y) < 1.5:
+                return
+            history_seek_y = y
             history = wf_texture.history
             age = waterfall_timeline_age(y - history_seek_offset, history_timeline, history.seconds)
-            history.seek(history_seek_started_at - age)
+            timestamp = history.seek(history_seek_started_at - age)
+            if timestamp is not None:
+                history_scrub_time = timestamp
+                if initial:
+                    audio_history.begin_scrub(timestamp, time.monotonic(), keep_playing=keep_playing)
+                else:
+                    audio_history.scrub_to(timestamp, time.monotonic())
 
     def muted_rf_notice_visible():
         """Keep mute visible over live RF, including drawers and modal previews."""
@@ -28938,15 +28951,16 @@ def main():
                                 gesture = history_action
                                 scope_drag_eligible = False
                                 if gesture == "waterfall_history_seek":
-                                    audio_history.stop()
                                     history_seek_started_at = time.monotonic()
+                                    history_seek_y = y
+                                    history_scrub_time = None
                                     history = wf_texture.history
                                     grab = waterfall_timeline_grab_offset(
                                         x, y, history_timeline, history.age(history_seek_started_at), history.seconds,
                                     )
                                     history_seek_offset = grab if grab is not None else 0.0
-                                    if grab is None:
-                                        seek_waterfall_history(y)
+                                    if not waterfall_timeline_released_at_live(x, y, history_timeline):
+                                        seek_waterfall_history(y, initial=True, keep_playing=grab is not None)
                             elif waterfall_band_touch(x,y,band_button_drawn,modal_open=(
                                 menu_open or picker_open or dual_vfo_open or network_panel_open
                                 or network_password_open or tests_panel_open or rtl_lab_open
@@ -29783,12 +29797,20 @@ def main():
                                     and max(abs(x - start_x), abs(y - start_y)) <= args.tap_px):
                                 wf_texture.history.begin_review()
                                 wake_controls()
-                        elif touch_started and gesture in ("waterfall_history_seek", "waterfall_history_drag"):
+                        elif touch_started and gesture == "waterfall_history_seek":
+                            if (wf_texture.history.reviewing and history_timeline
+                                    and waterfall_timeline_released_at_live(x, y, history_timeline)):
+                                audio_history.stop()
+                                wf_texture.history.live()
+                            elif wf_texture.history.reviewing:
+                                seek_waterfall_history(y)
+                                if audio_history.end_scrub(time.monotonic()):
+                                    print("gl waterfall audio replay started", flush=True)
+                            history_scrub_time = None
+                            wake_controls()
+                        elif touch_started and gesture == "waterfall_history_drag":
                             if wf_texture.history.reviewing:
-                                if (gesture == "waterfall_history_seek" and history_timeline
-                                        and waterfall_timeline_released_at_live(x, y, history_timeline)):
-                                    wf_texture.history.live()
-                                elif audio_history.start(wf_texture.history.timestamp(), time.monotonic()):
+                                if audio_history.start(wf_texture.history.timestamp(), time.monotonic()):
                                     print("gl waterfall audio replay started", flush=True)
                                 wake_controls()
                         elif touch_started and gesture == "home_rail_collapse":
@@ -32616,10 +32638,15 @@ def main():
                 history_source_key = source_key
             wf_texture.history.expire(now)
             replay_position, replay_finished = audio_history.tick(now)
-            if not wf_texture.history.reviewing or not home_screen_visible(include_home_overlays=False) or not state.waterfall_enabled_snapshot():
-                if replay_position is not None:
+            if (not wf_texture.history.reviewing or not home_screen_visible(include_home_overlays=False)
+                    or not state.waterfall_enabled_snapshot() or state.stream_paused_snapshot()):
+                if replay_position is not None or history_scrub_time is not None:
                     audio_history.stop()
-                    replay_position = None
+                replay_position = history_scrub_time = None
+            elif history_scrub_time is not None and gesture != "waterfall_history_seek":
+                # A modal or a cancelled touch can take over without a release.
+                audio_history.end_scrub(now)
+                history_scrub_time = None
             elif replay_finished:
                 print("gl waterfall audio replay finished", flush=True)
             elif replay_position is not None:
@@ -32711,7 +32738,9 @@ def main():
             frequency_readout_khz = display_freq
             frequency_caption = None
             if history_view is not None:
-                audio_time = replay_position if replay_position is not None else wf_texture.history.timestamp()
+                audio_time = replay_position
+                if audio_time is None:
+                    audio_time = history_scrub_time if history_scrub_time is not None else wf_texture.history.timestamp()
                 recorded_tune_khz = audio_history.frequency_at(audio_time)
                 if recorded_tune_khz is None:
                     frequency_readout_khz = render_center_khz
