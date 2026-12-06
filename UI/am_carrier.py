@@ -5,7 +5,8 @@ import struct
 from collections import deque
 
 AM_MODES = frozenset(('am', 'amn', 'amw'))
-MIN_CARRIER_ZOOM = 8
+MIN_CARRIER_ZOOM = 6
+FINE_CARRIER_ZOOM = 8
 CARRIER_ESTIMATE_ROWS = 5
 WIDE_CARRIER_RADIUS_HZ = 6000
 
@@ -20,7 +21,8 @@ def rf_view_center_hz(requested_hz, bandwidth_hz, zoom):
     return max(half_span, min(bandwidth_hz-half_span, requested_hz))
 
 
-def carrier_peak(rows, first_hz, bin_hz, target_hz, radius_hz, *, wider_radius_hz=None):
+def carrier_peak(rows, first_hz, bin_hz, target_hz, radius_hz, *,
+                 wider_radius_hz=None, minimum_prominence=12):
     """Prefer a clear nearby carrier, falling back to a wider visible window."""
     if len(rows) < CARRIER_ESTIMATE_ROWS or bin_hz <= 0:
         return None
@@ -39,12 +41,12 @@ def carrier_peak(rows, first_hz, bin_hz, target_hz, radius_hz, *, wider_radius_h
         if distance > search_radius:
             continue
         p = values[i]
-        if p < floor + 12 or p <= values[i-1] or p < values[i+1]:
+        if p < floor + minimum_prominence or p <= values[i-1] or p < values[i+1]:
             continue
         # A carrier is a narrow line above its neighbouring modulation.
         shoulders = max(statistics.mean(values[i-4:i-2]),
                         statistics.mean(values[i+3:i+5]))
-        if p - shoulders < 8 or p - max(values[i-2], values[i+2]) < 6:
+        if p - shoulders < minimum_prominence - 4 or p - max(values[i-2], values[i+2]) < 6:
             continue
         if sum(max(row[i-1:i+2]) >= row_floor
                for row, row_floor in zip(rows, row_floors)) < len(rows) - 1:
@@ -105,6 +107,10 @@ class CarrierSearch:
             self.finish('READY' if self.result_hz is not None else 'NO CARRIER', now)
         return self.active
 
+    @property
+    def approximate(self):
+        return self.geometry is not None and self.geometry[1] < FINE_CARRIER_ZOOM
+
     def feed(self, message, bandwidth_hz, zoom_max, source_zoom, source_center_khz, now):
         if not self.active or len(message) != 1040 or message[:3] != b'W/F':
             return None
@@ -137,6 +143,7 @@ class CarrierSearch:
         candidate = carrier_peak(
             self.rows, first_hz, bin_hz, self.target_hz, self.radius_hz,
             wider_radius_hz=WIDE_CARRIER_RADIUS_HZ,
+            minimum_prominence=18 if self.approximate else 12,
         )
         self.rows.clear()
         if candidate is None or not math.isfinite(candidate):
@@ -150,12 +157,13 @@ class CarrierSearch:
             self.estimates.clear()
             self.result_hz = None
         self.estimates.append(candidate)
-        if abs(candidate - self.target_hz) > self.radius_hz and (
-            len(self.estimates) < 2 or abs(self.estimates[-1] - self.estimates[-2]) > tolerance
-        ):
+        required_estimates = 3 if self.approximate else 2 if abs(candidate - self.target_hz) > self.radius_hz else 1
+        recent = list(self.estimates)[-required_estimates:]
+        if len(recent) < required_estimates or max(recent) - min(recent) > tolerance:
             self.result_hz = None
             return None
-        self.result_hz = round(statistics.median(self.estimates))
+        resolution_hz = 100 if self.approximate else 1
+        self.result_hz = round(statistics.median(self.estimates) / resolution_hz) * resolution_hz
         self.status = 'READY'
         if self.refine_until is None:
             self.refine_until = now + 2.0

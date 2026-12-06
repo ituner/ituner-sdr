@@ -5529,8 +5529,8 @@ class SharedState:
     def carrier_candidate_snapshot(self):
         with self.lock:
             if self._carrier_ready(time.monotonic()):
-                return self.carrier_search.result_hz / 1000
-        return None
+                return self.carrier_search.result_hz / 1000, self.carrier_search.approximate
+        return None, False
 
     def apply_prepared_carrier(self, expected_khz=None):
         """Apply the prepared carrier on tap; never retune speculatively."""
@@ -9402,15 +9402,16 @@ def draw_waterfall_text_button(text_cache, box, label, *, enabled=True, active=F
     )
 
 
-def draw_carrier_waterfall_button(text_cache, alpha=1.0, *, enabled=True, candidate_khz=None):
+def draw_carrier_waterfall_button(text_cache, alpha=1.0, *, enabled=True, candidate_khz=None, approximate=False):
     if alpha <= 0:
         return
     box = carrier_waterfall_box()
     if candidate_khz is None or not enabled:
         draw_waterfall_text_button(text_cache, box, "TUNE", enabled=enabled)
         return
+    frequency = f"~{candidate_khz:.1f}" if approximate else f"{candidate_khz:.3f}"
     draw_styled_two_line_button(
-        text_cache, box, "TUNE", f"{candidate_khz:.3f}", fit_full_subtitle=True,
+        text_cache, box, "TUNE", frequency, fit_full_subtitle=True,
         style=replace(APP_UI_STYLE.button, title_size=18, subtitle_size=13),
         fill_alpha=waterfall_button_fill_alpha(False, ui_button_pressed(box)),
     )
@@ -33022,14 +33023,15 @@ def main():
                         if local_signal_search.active:
                             draw_scan_border(sys.modules[__name__], smart_seek_waterfall_box(), now)
                         scan_button_drawn = True
+                        tune_approximate = False
                         if not history.reviewing:
-                            tune_candidate_drawn = state.carrier_candidate_snapshot()
+                            tune_candidate_drawn, tune_approximate = state.carrier_candidate_snapshot()
                         local_tune_ready = state.external_waterfall_snapshot() and waterfall_action_enabled(
                             state, "TUNE", history.reviewing,
                         )
                         draw_carrier_waterfall_button(
                             text_cache, enabled=tune_candidate_drawn is not None or local_tune_ready,
-                            candidate_khz=tune_candidate_drawn,
+                            candidate_khz=tune_candidate_drawn, approximate=tune_approximate,
                         )
                         tune_button_drawn = True
             mute_badge_touch_enabled = waterfall_visible and not (

@@ -115,6 +115,25 @@ class CarrierTests(unittest.TestCase):
                 self.assertIsNone(search.result_hz)
         self.assertAlmostEqual(search.result_hz, 10004200, delta=15)
 
+    def test_coarse_view_offers_a_rounded_candidate_after_three_clear_estimates(self):
+        for zoom in (6, 7):
+            with self.subTest(zoom=zoom):
+                search = CarrierSearch()
+                search.start(10000, 1200, (), 1)
+                for sequence in range(1, 16):
+                    frame = rf_frame(10000, zoom, 10004470, sequence)
+                    search.feed(frame, 30000000, 14, zoom, 10000, 1 + sequence * .04)
+                    if sequence < 15:
+                        self.assertIsNone(search.result_hz)
+                self.assertTrue(search.approximate)
+                self.assertEqual(search.result_hz % 100, 0)
+                self.assertAlmostEqual(search.result_hz, 10004470, delta=100)
+
+    def test_coarse_view_rejects_a_weak_peak_without_enough_prominence(self):
+        search = CarrierSearch()
+        search.start(10000, 1200, (), 1)
+        self.assertIsNone(complete(search, zoom=6, carrier_hz=10000300, peak_top=127))
+
     def test_transient_spike_is_not_a_carrier(self):
         frame = rf_frame(10000, 11, 10000037, 1)
         start = struct.unpack_from('<I', frame, 4)[0]
@@ -292,7 +311,8 @@ class IntegrationTests(unittest.TestCase):
     def test_tune_applies_the_displayed_frequency_only_when_the_carrier_is_current(self):
         state = self.state()
         self.prepare(state)
-        shown = state.carrier_candidate_snapshot()
+        shown, approximate = state.carrier_candidate_snapshot()
+        self.assertFalse(approximate)
         self.assertEqual(shown, 10000.037)
         state.carrier_search.result_hz += 500
         self.assertFalse(state.apply_prepared_carrier(shown))
@@ -306,6 +326,11 @@ class IntegrationTests(unittest.TestCase):
             ui.draw_carrier_waterfall_button(None, candidate_khz=7104.750)
         self.assertEqual(button.call_args.args[2:4], ("TUNE", "7104.750"))
 
+    def test_tune_control_marks_low_resolution_estimates_as_approximate(self):
+        with patch.object(ui, "draw_styled_two_line_button") as button:
+            ui.draw_carrier_waterfall_button(None, candidate_khz=7104.7, approximate=True)
+        self.assertEqual(button.call_args.args[2:4], ("TUNE", "~7104.7"))
+
     def test_no_carrier_timeout_stays_hidden_without_repeated_searches(self):
         state = self.state()
         self.begin_idle(state)
@@ -317,10 +342,10 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(state.carrier_search.active)
 
     def test_unresolved_live_frames_and_previous_view_frames_are_skipped(self):
-        state = self.state(zoom=6)
+        state = self.state(zoom=5)
         for seq in range(8):
             self.now += .1
-            self.feed(state, seq, source_zoom=6)
+            self.feed(state, seq, source_zoom=5)
         self.assertFalse(state.carrier_search.active)
         _server, _freq, _zoom, _level, view, server = state.snapshot()
         state.set_view(zoom=14)
@@ -330,7 +355,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertIsNone(state.carrier_idle_context)
 
     def test_waterfall_worker_publishes_every_carrier_row_without_extra_commands(self):
-        for action, zoom in (('retune', 8), ('resume', 14)):
+        for action, zoom in (('retune', 6), ('retune', 8), ('resume', 14)):
             with self.subTest(action=action, zoom=zoom):
                 self.now = 100.0
                 state = self.state(zoom=zoom)
