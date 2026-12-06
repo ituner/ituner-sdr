@@ -4800,7 +4800,7 @@ def is_waterfall_history_drag(start_x, start_y, x, y, args):
 
 def waterfall_timeline_box():
     right = rf_canvas_width() - 62
-    bottom = LOGICAL_H - BOTTOM_STATUS_H - BOTTOM_RULER_H - 48
+    bottom = LOGICAL_H - BOTTOM_STATUS_H - BOTTOM_RULER_H - 80
     top = 16 if home_rail_hidden() else max(16, WATERFALL_ACTIONS_TOP)
     return right - 176, top, right, bottom
 
@@ -4874,8 +4874,8 @@ def draw_waterfall_live_entry(text_cache, enabled):
               "LIVE", color, 18, True, False, "cm", family=APP_UI_STYLE.button.font_family)
 
 
-def draw_waterfall_history_review(text_cache, history, now, slider, playing):
-    age = history.age(now)
+def draw_waterfall_history_review(text_cache, history, reference, slider, playing, *, position=None):
+    age = history.age(reference) if position is None else max(0, reference - position)
     seconds = int(age)
     draw_logical_rounded_rect(*slider, 12, (12, 22, 29, 235))
     center_x = (slider[0] + slider[2]) / 2
@@ -4900,7 +4900,7 @@ def draw_waterfall_history_review(text_cache, history, now, slider, playing):
     draw_logical_circle(track_x, live_y, 4, live_color, segments=18)
     draw_text(text_cache, track_x + 30, live_y, "LIVE", live_color, 20, True, False, "lm",
               family=APP_UI_STYLE.button.font_family)
-    available = history.available_age(now)
+    available = history.available_age(reference)
     available_y = top + (bottom - top) * available / history.seconds
     draw_logical_line(track_x, top, track_x, bottom, (66, 81, 89, 255), 8)
     draw_logical_line(track_x, top, track_x, available_y,
@@ -25359,7 +25359,7 @@ def main():
     band_button_drawn = False
     history_swipe_enabled = False
     history_timeline = None
-    history_seek_started_at = 0.0
+    history_timeline_reference = None
     history_seek_offset = 0.0
     history_seek_y = 0.0
     history_scrub_time = None
@@ -27876,7 +27876,7 @@ def main():
             history_seek_y = y
             history = wf_texture.history
             age = waterfall_timeline_age(y - history_seek_offset, history_timeline, history.seconds)
-            timestamp = history.seek(history_seek_started_at - age)
+            timestamp = history.seek(history_timeline_reference - age)
             if timestamp is not None:
                 history_scrub_time = timestamp
                 if initial:
@@ -28951,12 +28951,11 @@ def main():
                                 gesture = history_action
                                 scope_drag_eligible = False
                                 if gesture == "waterfall_history_seek":
-                                    history_seek_started_at = time.monotonic()
                                     history_seek_y = y
                                     history_scrub_time = None
                                     history = wf_texture.history
                                     grab = waterfall_timeline_grab_offset(
-                                        x, y, history_timeline, history.age(history_seek_started_at), history.seconds,
+                                        x, y, history_timeline, history.age(history_timeline_reference), history.seconds,
                                     )
                                     history_seek_offset = grab if grab is not None else 0.0
                                     if not waterfall_timeline_released_at_live(x, y, history_timeline):
@@ -32658,6 +32657,13 @@ def main():
                 live_osd_until = 0.0
                 print("gl waterfall history review started", flush=True)
             history_was_reviewing = wf_texture.history.reviewing
+            if not history_was_reviewing:
+                history_timeline_reference = None
+            elif history_timeline_reference is None or (
+                    gesture != "waterfall_history_seek" and wf_texture.history.available_age(history_timeline_reference) <= 0):
+                # Keep the origin fixed while the replay cursor moves. Refresh
+                # it when the rolling buffer has aged past the old origin.
+                history_timeline_reference = now
             for item in wf_presenter.take(line_queue, now, presentation_fps, presentation_key):
                 if isinstance(item, tuple):
                     line, row_center_khz, row_span_khz = item
@@ -33029,9 +33035,10 @@ def main():
                 history_swipe_enabled = history_available and history.first < history.next
                 if history_available and history.reviewing:
                     history_timeline = waterfall_timeline_box()
-                    timeline_now = history_seek_started_at if gesture == "waterfall_history_seek" else now
+                    timeline_position = replay_position if replay_position is not None else history_scrub_time
                     draw_waterfall_history_review(
-                        text_cache, history, timeline_now, history_timeline, replay_position is not None,
+                        text_cache, history, history_timeline_reference, history_timeline,
+                        replay_position is not None, position=timeline_position,
                     )
                     if spectrum_enabled and spectrum_h >= 40:
                         draw_text(text_cache, 90, 24, "LIVE SPECTRUM",

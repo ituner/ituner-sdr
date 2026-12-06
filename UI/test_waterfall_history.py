@@ -294,6 +294,31 @@ class HistoryDisplayTests(unittest.TestCase):
         self.assertEqual(ui.waterfall_timeline_age(newest, slider, 300), 0)
         self.assertEqual(ui.waterfall_timeline_age((newest + oldest) / 2, slider, 300), 150)
 
+    def test_replay_thumb_moves_toward_live_on_the_fixed_timeline(self):
+        ui = self.ui
+        ui.configure_output(True)
+        self.addCleanup(ui.set_home_rail_hidden, False)
+        history = WaterfallHistory(4)
+        for captured_at in (0, 30, 60, 90, 120, 130):
+            history.append(row(captured_at), 7100, 40, captured_at)
+        history.seek(30)
+        for expanded in (False, True):
+            ui.set_home_rail_hidden(expanded)
+            slider = ui.waterfall_timeline_box()
+            newest, oldest = ui.waterfall_timeline_track(slider)
+            self.assertEqual(slider[3] - oldest, 28)
+            self.assertEqual(ui.LOGICAL_H - ui.BOTTOM_STATUS_H - ui.BOTTOM_RULER_H - slider[3], 80)
+            with patch.object(ui, "draw_text") as text, \
+                    patch.object(ui, "draw_logical_rounded_rect") as panels, \
+                    patch.object(ui, "draw_logical_line"), patch.object(ui, "draw_logical_circle"):
+                ui.draw_waterfall_history_review(None, history, 120, slider, True, position=30)
+                first_y = panels.call_args.args[1]
+                ui.draw_waterfall_history_review(None, history, 120, slider, True, position=31)
+                second_y = panels.call_args.args[1]
+            self.assertAlmostEqual(first_y - second_y, (oldest - newest) / history.seconds)
+            ages = [call.args[3] for call in text.call_args_list if call.args[3].endswith(" AGO")]
+            self.assertEqual(ages, ["1:30 AGO", "1:29 AGO"])
+
     def test_wide_timeline_grabs_thumb_without_jumping_the_playhead(self):
         ui = self.ui
         ui.configure_output(True)
