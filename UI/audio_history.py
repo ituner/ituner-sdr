@@ -53,6 +53,7 @@ class AudioHistory:
         self._owner = None
         self._cursor = None
         self._end = None
+        self._output_interval = None
         self._last_write = None
         self._finished = False
         self._scrub = None
@@ -61,6 +62,7 @@ class AudioHistory:
 
     def _stop(self):
         self._cursor = self._end = None
+        self._output_interval = None
         self._finished = False
         self._scrub = None
 
@@ -114,6 +116,7 @@ class AudioHistory:
 
     def _play_at(self, timestamp, now):
         self._cursor = self._end = None
+        self._output_interval = None
         self._finished = False
         if not self._can_play(timestamp, now):
             return False
@@ -129,7 +132,7 @@ class AudioHistory:
     def begin_scrub(self, timestamp, now, *, keep_playing=False):
         with self._lock:
             self._scrub = Scrub(timestamp, now, timestamp)
-            if not keep_playing or self._cursor is None:
+            if not keep_playing or (self._cursor is None and self._output_interval is None):
                 self._play_at(timestamp, now)
 
     def scrub_to(self, timestamp, now):
@@ -150,6 +153,7 @@ class AudioHistory:
             scrub.jumped |= abs(timestamp - scrub.position) > .003 or speed * scrub.speed <= 0
             scrub.target, scrub.updated_at, scrub.position, scrub.speed = timestamp, now, timestamp, speed
             self._cursor = self._end = None
+            self._output_interval = None
             self._finished = False
 
     def end_scrub(self, now):
@@ -157,16 +161,22 @@ class AudioHistory:
             scrub, self._scrub = self._scrub, None
             if scrub is not None and scrub.speed:
                 self._play_at(scrub.target, now)
-            return self._cursor is not None
+            return self._cursor is not None or self._output_interval is not None
 
     def stop(self):
         with self._lock:
             self._stop()
 
     def tick(self, now):
-        """Give the display a playback timestamp and a one-shot completion flag."""
+        """Follow the clock of the audio quantum currently being played."""
         with self._lock:
             self._expire(now)
+            if self._output_interval is not None:
+                start, end, submitted_at = self._output_interval
+                position = start + max(0.0, now - submitted_at)
+                if position < end - 1e-9:
+                    return position, False
+                self._output_interval = None
             if self._cursor is not None and not self._can_play(self._cursor, now):
                 self._cursor = self._end = None
             finished = self._finished
@@ -269,6 +279,7 @@ class AudioHistory:
                 mode = "replay"
                 output = (bytes(len(live_pcm)) if muted else
                           self._read(self._cursor, frames, rate, channels, self._end))
+                self._output_interval = self._cursor, min(self._cursor + period, self._end), now
                 self._cursor += period
                 if self._cursor >= self._end - 1e-9:
                     self._cursor = self._end = None

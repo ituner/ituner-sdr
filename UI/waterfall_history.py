@@ -1,11 +1,15 @@
 """Bounded, UI-thread-owned waterfall scrollback; no audio or disk work."""
+from bisect import bisect_right
+from collections import deque
 from dataclasses import dataclass
 from functools import lru_cache
+from operator import itemgetter
 import time
 
 
 MAX_REVIEW_MAGNIFICATION = 64
 HISTORY_SECONDS = 300
+MAX_VIEW_FPS = 60
 
 
 @lru_cache(maxsize=16)
@@ -45,6 +49,7 @@ class HistoryRow:
     compact: CompactRow
     center_khz: float
     span_khz: float
+    presented_at: float
 
 
 class WaterfallHistory:
@@ -63,6 +68,7 @@ class WaterfallHistory:
 
     def clear(self):
         self.rows = [None] * self.capacity
+        self.views = deque(maxlen=int(self.seconds * MAX_VIEW_FPS) + 2)
         self.first = self.next = 0
         self.last_bucket = None
         self.live()
@@ -73,21 +79,34 @@ class WaterfallHistory:
 
     def live(self):
         self.anchor = None
+        self._review_at = None
         self.review_magnification = 1.0
 
     def begin_review(self):
         """Freeze the latest captured row until the operator returns to live."""
         if not self.reviewing and self.first < self.next:
             self.anchor = self.next - 1
+            if self.views:
+                self._review_at = self.views[-1][0]
         return self.reviewing
 
     @property
     def review_view(self):
         if self.reviewing and (top := self.top()) is not None:
             row = self.rows[top % self.capacity]
+            when = row.presented_at if self._review_at is None else max(row.presented_at, self._review_at)
+            view_index = bisect_right(self.views, when, key=itemgetter(0)) - 1
+            if view_index >= 0:
+                _, center_khz, span_khz = self.views[view_index]
+                return center_khz, span_khz / self.review_magnification
             if row.center_khz is not None and row.span_khz is not None and row.span_khz > 0:
                 return row.center_khz, row.span_khz / self.review_magnification
         return None
+
+    def record_view(self, now, center_khz, span_khz):
+        """Remember the displayed RF window independently of receiver rows."""
+        if span_khz > 0 and (not self.views or self.views[-1][1:] != (center_khz, span_khz)):
+            self.views.append((now, center_khz, span_khz))
 
     def zoom_review(self, factor):
         """Magnify stored RF rows independently of the receiver's live span."""
@@ -100,8 +119,11 @@ class WaterfallHistory:
 
     def expire(self, now):
         cutoff = now - self.seconds
+        # Carry the last unchanged view across the start of the rolling window.
+        while len(self.views) > 1 and self.views[1][0] <= cutoff:
+            self.views.popleft()
         while self.first < self.next:
-            if self.rows[self.first % self.capacity].compact.captured_at >= cutoff:
+            if self.rows[self.first % self.capacity].presented_at >= cutoff:
                 break
             self.rows[self.first % self.capacity] = None
             self.first += 1
@@ -117,7 +139,7 @@ class WaterfallHistory:
                 or compact.captured_at < now - self.seconds):
             return False
         self.last_bucket = bucket
-        self.rows[self.next % self.capacity] = HistoryRow(compact, center_khz, span_khz)
+        self.rows[self.next % self.capacity] = HistoryRow(compact, center_khz, span_khz, now)
         self.next += 1
         self.first = max(self.first, self.next - self.capacity)
         return True
@@ -133,6 +155,7 @@ class WaterfallHistory:
     def scroll(self, older_rows):
         if self.begin_review():
             self.anchor = min(self.next - 1, max(self.first, self.top() - int(older_rows)))
+            self._review_at = None
 
     def window(self, height):
         top = self.top()
@@ -143,24 +166,25 @@ class WaterfallHistory:
 
     def timestamp(self):
         top = self.top()
-        return None if top is None else self.rows[top % self.capacity].compact.captured_at
+        return None if top is None else self.rows[top % self.capacity].presented_at
 
     def available_age(self, now):
         if self.next - self.first < 2:
             return 0.0
-        return min(self.seconds, max(0.0, now - self.rows[self.first % self.capacity].compact.captured_at))
+        return min(self.seconds, max(0.0, now - self.rows[self.first % self.capacity].presented_at))
 
     def seek(self, timestamp):
         """Select the last row at or before a time and return the clamped time."""
         if self.first == self.next:
             return None
-        oldest = self.rows[self.first % self.capacity].compact.captured_at
-        newest = self.rows[(self.next - 1) % self.capacity].compact.captured_at
-        timestamp = min(newest, max(oldest, timestamp))
+        oldest = self.rows[self.first % self.capacity].presented_at
+        newest = self.rows[(self.next - 1) % self.capacity].presented_at
+        self._review_at = max(oldest, timestamp)
+        timestamp = min(newest, self._review_at)
         low, high = self.first, self.next
         while low < high:
             mid = (low + high) // 2
-            if self.rows[mid % self.capacity].compact.captured_at <= timestamp:
+            if self.rows[mid % self.capacity].presented_at <= timestamp:
                 low = mid + 1
             else:
                 high = mid

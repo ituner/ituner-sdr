@@ -142,6 +142,39 @@ class HistoryTests(unittest.TestCase):
         history.seek(2)
         self.assertEqual(history.review_view, (9500, 100))
 
+    def test_replay_follows_the_displayed_tune_and_zoom_between_receiver_rows(self):
+        history = WaterfallHistory(4)
+        history.append(row(1), 7100, 100, 1.25)
+        history.record_view(1.25, 7100, 100)
+        history.record_view(1.30, 7101, 95)
+        history.record_view(1.35, 7102, 90)
+        history.append(row(1.20), 7105, 100, 1.40)
+        history.record_view(1.40, 7105, 80)
+        history.record_view(1.45, 7107, 80)
+        history.seek(1.29)
+        self.assertEqual(history.timestamp(), 1.25)
+        self.assertEqual(history.review_view, (7100, 100))
+        history.seek(1.34)
+        self.assertEqual(history.timestamp(), 1.25)
+        self.assertEqual(history.review_view, (7101, 95))
+        history.seek(1.37)
+        self.assertEqual(history.review_view, (7102, 90))
+        self.assertEqual(history.zoom_review(2), 45)
+        history.seek(1.45)
+        self.assertEqual(history.timestamp(), 1.40)
+        self.assertEqual(history.review_view, (7107, 40))
+
+    def test_unchanged_display_view_survives_row_expiry_without_duplicate_samples(self):
+        history = WaterfallHistory(4, seconds=10)
+        for now in range(21):
+            history.append(row(now), 7000, 100, now)
+            history.record_view(now, 7050, 95)
+        history.seek(12)
+        self.assertEqual(len(history.views), 1)
+        self.assertEqual(history.review_view, (7050, 95))
+        history.clear()
+        self.assertFalse(history.views)
+
     def test_duplicate_display_rows_and_late_packets_are_not_retained_twice(self):
         history = WaterfallHistory(4)
         self.assertTrue(history.append(row(1), 7100, 20, 1))
@@ -344,6 +377,26 @@ class HistoryDisplayTests(unittest.TestCase):
             self.assertIsNone(ui.waterfall_timeline_grab_offset(slider[2] - 8, y, slider, 120, 300))
             self.assertIsNone(ui.waterfall_timeline_grab_offset(x, live[3] - 3, slider, 0, 300))
             self.assertEqual(ui.waterfall_timeline_grab_offset(x, live[3] + 6, slider, 0, 300), -16)
+
+    def test_playback_pans_with_the_recorded_view_without_uploading_the_same_rows(self):
+        ui = self.ui
+        with patch.object(ui, 'GL') as gl, patch.object(ui, 'WF_TEX_W', 4), \
+                patch.object(ui, 'WF_TEX_H', 4), patch.object(ui, 'draw_logical_rect'), \
+                patch.object(ui.WaterfallTexture, '_draw_frequency_aligned') as align:
+            texture = ui.WaterfallTexture(retain_history=True)
+            for captured, displayed in ((1, 1.25), (1.2, 1.4)):
+                pixels = row(captured)
+                texture.push_line(WaterfallPixels(pixels.rgba(), pixels), 7100, 100, presented_at=displayed)
+            texture.history.record_view(1.25, 7100, 100)
+            texture.history.record_view(1.30, 7101, 95)
+            texture.history.seek(1.26)
+            texture.draw(0, 0, 4, 4, 8000, 100)
+            align.assert_called_with(0, 0, 4, 4, 7100, 100, 0)
+            gl.glTexSubImage2D.reset_mock()
+            texture.history.seek(1.31)
+            texture.draw(0, 0, 4, 4, 8000, 100)
+            align.assert_called_with(0, 0, 4, 4, 7101, 95, 0)
+            gl.glTexSubImage2D.assert_not_called()
 
     def test_anchored_view_uploads_only_after_scroll_or_theme_change(self):
         ui = self.ui

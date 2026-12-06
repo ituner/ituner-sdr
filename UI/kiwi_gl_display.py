@@ -7481,7 +7481,7 @@ class WaterfallTexture:
                            themed_waterfall_pixels(self.base_pixels))
         self.theme_revision = signature
 
-    def push_line(self, line, center_khz=None, span_khz=None):
+    def push_line(self, line, center_khz=None, span_khz=None, *, presented_at=None):
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.tex)
         try:
             if isinstance(line, (bytes, bytearray, memoryview)):
@@ -7498,7 +7498,8 @@ class WaterfallTexture:
             compact = getattr(line, "compact", None)
             if compact is None:
                 compact = getattr(line, "info", {}).get("waterfall_compact")
-            self.history.append(compact, center_khz, span_khz, time.monotonic())
+            self.history.append(compact, center_khz, span_khz,
+                                time.monotonic() if presented_at is None else presented_at)
         self.row = (self.row - 1) % WF_TEX_H
         self.row_center_khz[self.row] = center_khz
         self.row_span_khz[self.row] = span_khz
@@ -32674,7 +32675,7 @@ def main():
                     line = item
                     row_center_khz = display_freq
                     row_span_khz = display_span
-                wf_texture.push_line(line, row_center_khz, row_span_khz)
+                wf_texture.push_line(line, row_center_khz, row_span_khz, presented_at=now)
 
 
             # B has its own W/F socket in Dual mode. Limit consumption to the
@@ -32740,6 +32741,8 @@ def main():
             waterfall_visible = waterfall_y1 > waterfall_y0 and not globe_covering_radio and state.waterfall_enabled_snapshot()
             local_iq_active = state.external_waterfall_snapshot() or rtl_lab.is_running()
             view_center_khz = active_waterfall_center(display_freq, display_span)
+            if waterfall_visible and not state.stream_paused_snapshot():
+                wf_texture.history.record_view(now, view_center_khz, display_span)
             history_view = wf_texture.history.review_view if waterfall_visible else None
             render_center_khz, render_span_khz = history_view or (view_center_khz, display_span)
             history_offset_khz = render_center_khz - view_center_khz if history_view is not None else None
