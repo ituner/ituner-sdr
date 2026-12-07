@@ -28,12 +28,23 @@ class ThemeModalTests(unittest.TestCase):
         with patch.object(render,'_home',side_effect=lambda *a:calls.append('home')),patch.object(render,'_chooser',side_effect=lambda *a:calls.append('chooser')):
             render.draw_theme_screen(Mock(),self.editor,fake)
         self.assertEqual(calls,['home','dim','chooser'])
-    def test_live_customization_preview_is_not_dimmed(self):
+    def test_customization_draws_dim_after_home_and_before_panel(self):
         self.editor.select_theme(self.editor.selected_id)
-        fake=Mock()
-        with patch.object(render,'_home'),patch.object(render,'_inspector'):
+        calls=[]
+        fake=Mock();fake.draw_modal_backdrop.side_effect=lambda:calls.append('dim')
+        with patch.object(render,'_home',side_effect=lambda *a:calls.append('home')),patch.object(render,'_inspector',side_effect=lambda *a:calls.append('customize')):
             render.draw_theme_screen(Mock(),self.editor,fake)
-        fake.draw_modal_backdrop.assert_not_called()
+        self.assertEqual(calls,['home','dim','customize'])
+    def test_color_and_slider_pickers_keep_dim_behind_panel(self):
+        self.editor.select_theme(self.editor.selected_id)
+        for overlay,panel in (('colors','_color_picker'),('sliders','_slider_picker')):
+            with self.subTest(overlay=overlay):
+                self.editor.overlay=overlay
+                calls=[]
+                fake=Mock();fake.draw_modal_backdrop.side_effect=lambda:calls.append('dim')
+                with patch.object(render,'_home',side_effect=lambda *a:calls.append('home')),patch.object(render,panel,side_effect=lambda *a:calls.append('panel')):
+                    render.draw_theme_screen(Mock(),self.editor,fake)
+                self.assertEqual(calls,['home','dim','panel'])
     def test_background_pointer_feedback_is_suspended_until_capture(self):
         source=Path(ui.__file__).read_text()
         start=source.index('            theme_background_press_point = UI_PRESS_POINT')

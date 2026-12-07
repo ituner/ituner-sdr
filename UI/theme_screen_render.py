@@ -197,12 +197,13 @@ def draw_theme_screen(cache, editor, ui):
     # Both floating panels follow the candidate without changing saved settings.
     with theme_system.preview_theme(editor.preview):
         boxes=theme_screen_boxes(editor)
+        if editor.overlay or not editor.fullscreen or editor.fullscreen_controls:
+            ui.draw_modal_backdrop()
         if editor.overlay == 'colors':
             _color_picker(ui,cache,editor,boxes)
         elif editor.overlay == 'sliders':
             _slider_picker(ui,cache,editor,boxes)
         elif not editor.fullscreen:
-            ui.draw_modal_backdrop()
             _chooser(ui,cache,editor,boxes)
         elif editor.fullscreen_controls:
             _inspector(ui,cache,editor,boxes)
