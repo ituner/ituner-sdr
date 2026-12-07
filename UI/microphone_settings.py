@@ -19,13 +19,13 @@ def level_guidance(snapshot):
     if snapshot.status == 'starting':
         return 'STARTING', 'Waiting for microphone samples.', 'waiting'
     if snapshot.clipping:
-        return 'CLIPPING', 'Lower MIC GAIN. Keep Mic Boost off unless the microphone needs it.', 'danger_border'
+        return 'CLIPPING', 'Lower MICROPHONE GAIN. Keep Microphone Boost off unless the microphone needs it.', 'danger_border'
     if snapshot.peak_dbfs > -6:
-        return 'TOO HIGH', 'Lower MIC GAIN slightly to leave room for louder speech.', 'waiting'
+        return 'TOO HIGH', 'Lower MICROPHONE GAIN slightly to leave room for louder speech.', 'waiting'
     if snapshot.peak_dbfs < -40:
-        return 'QUIET', 'Speak normally. If the level stays low, increase MIC GAIN one step.', 'secondary_text'
+        return 'QUIET', 'Speak normally. If the level stays low, increase MICROPHONE GAIN one step.', 'secondary_text'
     if snapshot.peak_dbfs < -24:
-        return 'LOW LEVEL', 'Increase MIC GAIN a little if your normal speech stays here.', 'waiting'
+        return 'LOW LEVEL', 'Increase MICROPHONE GAIN a little if your normal speech stays here.', 'waiting'
     return 'LEVEL OK', 'Keep normal speech peaks around -24 to -6 dBFS.', 'ready'
 
 
@@ -67,7 +67,13 @@ class MicrophoneSettingsWorkspace(DecoderStyle):
             elif kind == 'refresh':
                 self.controller.refresh()
             elif kind == 'gain' and not snapshot.settings_busy:
-                self.controller.set_gain(max(0, min(len(GAIN_DB) - 1, snapshot.gain_index + value)))
+                self.controller.set_gain(max(0, min(getattr(snapshot, 'gain_max', len(GAIN_DB)-1), snapshot.gain_index + value)))
+            elif kind == 'monitor' and not snapshot.testing:
+                self.controller.set_monitor(not getattr(snapshot, 'monitor_enabled', False))
+            elif kind == 'device':
+                self.controller.select_device(value)
+            elif kind == 'agc' and not snapshot.settings_busy:
+                self.controller.set_agc(not snapshot.agc)
             elif kind == 'boost' and not snapshot.settings_busy:
                 self.controller.set_boost(not snapshot.boost)
             return
@@ -88,22 +94,22 @@ class MicrophoneSettingsWorkspace(DecoderStyle):
             ui.draw_text(cache, x, y, label, color or self.TEXT, size,
                          size >= 24, False, anchor, family=APP_UI_STYLE.button.font_family)
 
-        text(rail_x + 128, 24, 'MIC', 20, palette.sidebar_title, 'cm')
+        text(rail_x + 128, 24, 'MICROPHONE', 20, palette.sidebar_title, 'cm')
         text(left, 42, 'MICROPHONE', 28)
         text(left, 83, 'Check your voice level before using the microphone.', 20, self.MUTED)
-        text(left, 120, 'CM5 MIC JACK', 18, self.MUTED)
+        text(left, 120, getattr(snapshot, 'device_label', 'CM5 MICROPHONE JACK')[:65], 18, self.MUTED)
 
         title, hint, role = level_guidance(snapshot)
         if snapshot.status == 'checking':
-            title = 'CHECKING MIC'
+            title = 'CHECKING MICROPHONE'
             hint = 'Reading the microphone device and its current settings.'
             role = 'waiting'
         elif not snapshot.available:
-            title = 'MIC UNAVAILABLE'
-            hint = 'CM5 capture device unavailable. Check audio setup, then RETRY.'
+            title = 'MICROPHONE UNAVAILABLE'
+            hint = 'Select a connected microphone or use REFRESH INPUTS.'
             role = 'waiting'
         elif snapshot.status in ('error', 'busy'):
-            title = 'MIC BUSY' if snapshot.status == 'busy' else 'CHECK FAILED'
+            title = 'MICROPHONE BUSY' if snapshot.status == 'busy' else 'CHECK FAILED'
             hint = ('Stop other microphone recordings, then try the check again.'
                     if snapshot.status == 'busy' else
                     'Check the microphone connection and audio setup, then try again.')
@@ -130,10 +136,10 @@ class MicrophoneSettingsWorkspace(DecoderStyle):
             text(tick, 332, str(value), 18, self.MUTED, 'cm')
         text(left, 378, f'AVERAGE  {rms} dBFS', 20)
         text(left, 427, hint, 19, self.color(role))
-        text(left, 489, 'Keep Mic Boost OFF to start. Adjust gain one step at a time.', 19, self.MUTED)
+        text(left, 489, ('USB gain uses the device range. Turn AUTO GAIN off for manual control.' if getattr(snapshot, 'usb', False) else 'Keep Microphone Boost OFF to start. Adjust gain one step at a time.'), 19, self.MUTED)
         text(left, 524, 'The meter measures level, not speech quality or microphone compatibility.', 18, self.MUTED)
-        text(left, 572, 'Level check only. No recording, speaker playback, or transmission.', 19, self.MUTED)
-        text(left, 607, 'For a quiet test, mute radio playback. BACK stops the check.', 19, self.MUTED)
+        text(left, 572, 'HEAR MYSELF pauses radio audio during the check. No recording.', 19, self.MUTED)
+        text(left, 607, 'Use headphones to avoid feedback. STOP or BACK restores radio audio.', 19, self.MUTED)
 
         # Sparse control group builds up from the existing fixed BACK geometry.
         bx0, by0, bx1, _ = back
@@ -141,15 +147,31 @@ class MicrophoneSettingsWorkspace(DecoderStyle):
         boost = (bx0, by0-144, bx1, by0-80)
         gain_y = by0-216
         usable = snapshot.available and not snapshot.settings_busy
-        text(rail_x+128, gain_y-68, 'MIC GAIN', 18, self.MUTED, 'cm')
-        text(rail_x+128, gain_y-32, f'{snapshot.gain_db:g} dB', 28, anchor='cm')
+        devices = getattr(snapshot, 'devices', ())
+        selected = getattr(snapshot, 'selected', 'CM5ES8316:0')
+        next_device = devices[(next((i for i,d in enumerate(devices) if d.key == selected), -1)+1) % len(devices)] if devices else None
+        self.decoder_button(cache, (bx0, gain_y-300, bx1, gain_y-236), 'MICROPHONE',
+                            ('device', next_device.key if next_device else selected),
+                            subtitle=('USB' if getattr(snapshot, 'usb', False) else 'Microphone Jack'),
+                            enabled=len(devices)>1 or (bool(devices) and not snapshot.available), font_size=20)
+        self.decoder_button(cache, (bx0, gain_y-228, bx1, gain_y-164), 'REFRESH INPUTS', ('refresh',None),
+                            enabled=not snapshot.testing and not snapshot.settings_busy, font_size=18)
+        self.decoder_button(cache, (bx0, gain_y-156, bx1, gain_y-92), 'HEAR MYSELF', ('monitor',None),
+                            subtitle='ON' if getattr(snapshot, 'monitor_enabled', False) else 'OFF',
+                            active=getattr(snapshot, 'monitor_enabled', False),
+                            enabled=snapshot.available and not snapshot.testing and not snapshot.settings_busy, font_size=20)
+        text(rail_x+128, gain_y-68, 'MICROPHONE GAIN', 18, self.MUTED, 'cm')
+        text(rail_x+128, gain_y-32, getattr(snapshot, 'gain_label', f'{snapshot.gain_db:g} dB'), 28, anchor='cm')
         self.decoder_button(cache, (bx0,gain_y,bx0+114,gain_y+64), '−', ('gain',-1),
-                            enabled=usable and snapshot.gain_index > 0, font_size=22)
+                            enabled=usable and getattr(snapshot, 'gain_supported', True) and snapshot.gain_index > 0, font_size=22)
         self.decoder_button(cache, (bx0+122,gain_y,bx1,gain_y+64), '+', ('gain',1),
-                            enabled=usable and snapshot.gain_index < len(GAIN_DB)-1, font_size=22)
-        self.decoder_button(cache, boost, 'MIC BOOST', ('boost',None),
-                            subtitle='ON' if snapshot.boost else 'OFF', active=snapshot.boost,
-                            enabled=usable, font_size=20)
+                            enabled=usable and snapshot.gain_index < getattr(snapshot, 'gain_max', len(GAIN_DB)-1), font_size=22)
+        usb = getattr(snapshot, 'usb', False)
+        self.decoder_button(cache, boost, 'AUTO GAIN' if usb else 'MICROPHONE BOOST',
+                            ('agc' if usb else 'boost',None),
+                            subtitle=('ON' if snapshot.agc else 'OFF') if usb and getattr(snapshot, 'agc_supported', False) else ('NOT AVAILABLE' if usb else 'ON' if snapshot.boost else 'OFF'),
+                            active=getattr(snapshot, 'agc', False) if usb else snapshot.boost,
+                            enabled=usable and (not usb or getattr(snapshot, 'agc_supported', False)), font_size=20)
         if snapshot.testing:
             label, action, enabled = 'STOP CHECK', 'stop', True
         elif not snapshot.available:

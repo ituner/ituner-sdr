@@ -2530,7 +2530,7 @@ def dual_vfo_receiver_picker_action_at(x, y, station_count, page):
     return None, None
 SETTINGS_MENU_ITEMS = (
     ("network", "Wi-Fi / ETHERNET"),
-    ("microphone", "MIC"),
+    ("microphone", "MICROPHONE"),
     ("radio_info", "RADIO / USER"),
     ("usb_radios", "USB-RADIOS"),
     ("stats", "CPU LOAD"),
@@ -2563,6 +2563,7 @@ DIGITAL_MENU_ITEMS = SPECTRUM_MENU_ITEMS + HF_DECODER_ITEMS + VHF_UHF_DECODER_IT
 
 
 SETTINGS_MENU_SUBTITLES = {
+    "microphone": "MICROPHONE JACK",
     "radio_info": "IDENTITY, SITE & GPS",
     "usb_radios": "RADIOS & DECODERS",
     "network": "NETWORK",
@@ -12702,7 +12703,7 @@ def draw_tests_panel(text_cache, pattern_index, sweep, openwebrx_active=False):
         draw_settings_leaf_sidebar(text_cache, "APPS", "TOOLS & DIAGNOSTICS")
         for box, title, detail, active in (
             (TEST_SINE_BOX, "AUDIO TEST", "SINE WAVE", False),
-            (TEST_MIC_BOX, "MIC CHECK", "INPUT LEVEL", False),
+            (TEST_MIC_BOX, "MICROPHONE CHECK", "INPUT LEVEL", False),
             (TEST_DJ_BOX, "DJ TUNE", "LIVE DIAL", False),
             (TEST_RTL_BOX, "LOCAL SDR", "USB RX", False),
             (TEST_PATTERN_BOX, pattern_name, f"{len(offsets_khz)} TUNES", False),
@@ -12721,7 +12722,7 @@ def draw_tests_panel(text_cache, pattern_index, sweep, openwebrx_active=False):
     draw_section_divider(x0, y1, x1)
     draw_text(text_cache, 36, y0 + 22, "TESTS", (229, 243, 246), 18, True, True, "lm")
     draw_tests_button(text_cache, TEST_SINE_BOX, "AUDIO TEST", "SINE WAVE / OUTPUT LEVEL")
-    draw_tests_button(text_cache, TEST_MIC_BOX, "MIC CHECK", "MICROPHONE / INPUT LEVEL")
+    draw_tests_button(text_cache, TEST_MIC_BOX, "MICROPHONE CHECK", "MICROPHONE / INPUT LEVEL")
     draw_tests_button(text_cache, TEST_DJ_BOX, "DJ TUNE", "LIVE FINGER DIAL  /  100 Hz DETENTS")
     draw_tests_button(text_cache, TEST_RTL_BOX, "LOCAL SDR", "RTL-SDR + AIRSPY HF+  /  USB RECEIVERS")
     draw_tests_button(text_cache, TEST_PATTERN_BOX, pattern_name, f"{len(offsets_khz)} TUNES  /  RETURNS TO START")
@@ -17521,7 +17522,7 @@ def lcd_nav_box(index, item_count=None, has_back=False):
     if has_back and item_count == len(SETTINGS_MENU_ITEMS):
         if index == item_count - 1:
             return lcd_drawer_back_box()
-        # Network and MIC get full-width entry points; retain the established
+        # Network and MICROPHONE get full-width entry points; retain the established
         # pairs below them, including REBOOT / SHUT DOWN.
         rows = 2 + math.ceil((item_count - 3) / 2)
         top = lcd_drawer_back_box()[1] - rows * (LCD_NAV_TILE_H + LCD_NAV_GAP)
@@ -20843,8 +20844,8 @@ def start_audio_player(args, channels=1):
             command = [
                 "aplay", "--quiet", "--device", ALSA_DIRECT_DEVICE,
                 "--format", "S16_LE", "--channels", str(channels),
-                "--rate", str(args.audio_rate), "--period-size", str(ALSA_DIRECT_PERIOD_FRAMES),
-                "--buffer-size", str(ALSA_DIRECT_BUFFER_FRAMES), "--file-type", "raw", "-",
+                "--rate", str(args.audio_rate), "--period-size", str(240 if getattr(args, "microphone_monitor", False) else ALSA_DIRECT_PERIOD_FRAMES),
+                "--buffer-size", str(960 if getattr(args, "microphone_monitor", False) else ALSA_DIRECT_BUFFER_FRAMES), "--file-type", "raw", "-",
             ]
         else:
             set_pipewire_listener_services(True)
@@ -20855,7 +20856,7 @@ def start_audio_player(args, channels=1):
             command = [
                 "pw-cat", "--playback", "--raw", "--rate", str(args.audio_rate),
                 "--channels", str(channels), "--format", "s16",
-                "--latency", PIPEWIRE_AUDIO_LATENCY, "-",
+                "--latency", "10ms" if getattr(args, "microphone_monitor", False) else PIPEWIRE_AUDIO_LATENCY, "-",
             ]
         player = subprocess.Popen(
             command,
@@ -25875,7 +25876,12 @@ def main():
     from cw_workspace import CWWorkspace
     cw_manager = CWManager(kiwi, args.user)
     from microphone_settings import MicrophoneSettingsWorkspace
-    microphone_workspace = MicrophoneSettingsWorkspace(sys.modules[__name__])
+    from microphone_control import MicrophoneController
+    from microphone_monitor import MicrophoneMonitor
+    microphone_monitor = MicrophoneMonitor(sys.modules[__name__], args, state,
+        available=lambda: not dual_audio_mixer.active_snapshot())
+    microphone_workspace = MicrophoneSettingsWorkspace(sys.modules[__name__],
+        MicrophoneController(monitor=microphone_monitor))
     from audio_test import AudioTestWorkspace
     audio_test_workspace = AudioTestWorkspace(sys.modules[__name__], args, state,
         available=lambda: not dual_audio_mixer.active_snapshot())
@@ -33486,6 +33492,8 @@ def main():
                 sstv_workspace.draw(text_cache, wspr_receiver_choices())
             if audio_test_workspace.open:
                 audio_test_workspace.draw(text_cache, audio_volume)
+            SETTINGS_MENU_SUBTITLES["microphone"] = (
+                "MICROPHONE JACK" if microphone_workspace.controller.snapshot().selected.startswith("CM5ES8316:") else "USB")
             if microphone_workspace.open:
                 microphone_workspace.draw(text_cache)
             if station_workspace.open:

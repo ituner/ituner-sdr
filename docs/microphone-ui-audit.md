@@ -1,3 +1,7 @@
+> Historical audit of the initial ES8316 implementation (4 December 2026).
+> The USB and monitoring extension is summarized below; its tests were run by
+> the primary agent, not a new independent UI/UX agent review.
+
 # Microphone settings: UI/UX audit and validation
 
 ## Scope and evidence
@@ -131,3 +135,20 @@ controller/UI tests passed on the CM5 before replacement. See
 [deployment details and rollback location](cm5-microphone.md#deployment).
 The earlier distinction between rendered review, hardware controller testing,
 and physical touchscreen acceptance still applies.
+
+## USB and monitoring extension — 7 December 2026
+
+The page now selects onboard or USB capture, exposes device-specific gain and
+USB automatic gain where available, and provides explicit HEAR MYSELF monitoring.
+SYSTEM and tools entries use the full MICROPHONE label; SYSTEM identifies the
+selected USB or MICROPHONE JACK input in its subtitle. Device changes stop the
+current check, and missing selected devices never silently fall back.
+
+Monitoring temporarily owns the existing audio output through the established
+radio handoff. It bypasses the network jitter reserve and does not enter audio
+history, recording, captions, decoders, or transmission. STOP/BACK and errors
+release playback before capture teardown and restore radio output ownership.
+Both sidebar layouts were rendered and inspected. Sixty focused CM5 tests passed;
+the final cleanup/scheduling assertions passed in the 29-test backend rerun.
+Twelve final hardware switching checks passed without underruns. See
+[the current validation and deployment record](cm5-microphone.md#final-usbmonitoring-validation--7-december-2026).
