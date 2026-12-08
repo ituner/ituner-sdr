@@ -24,7 +24,7 @@ class DecoderSymbolButtonTests(unittest.TestCase):
         box = (20, 30, 100, 94)
         for label, subtitle, expected in (
             ('+', '', 30), ('−', '', 30), ('-', '', 30),
-            ('Zoom +', '', 20), ('+', 'DETAIL', 20), ('1', '', 20),
+            ('Zoom +', '', 18), ('+', 'DETAIL', 18), ('1', '', 18),
         ):
             with self.subTest(label=label, subtitle=subtitle):
                 workspace.actions = []

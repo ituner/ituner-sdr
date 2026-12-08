@@ -78,7 +78,7 @@ class SpectrumWorkspace(DecoderStyle, SSTVWorkspace):
         except (OSError,ValueError):self.reference={}
 
     def button(self,cache,box,title,action,subtitle='',active=False):
-        self.decoder_button(cache,box,title,action,subtitle,active,font_size=21)
+        self.decoder_button(cache,box,title,action,subtitle,active)
 
     def show(self):
         self.open=True;self.overlay=None;self.message='';self.inspection=None;self.exit_target='digi'

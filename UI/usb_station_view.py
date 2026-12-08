@@ -88,7 +88,7 @@ class USBStationView(StationWorkspace):
             detail=row['radiotext'] or ('RDS PI '+row['pi']+' · no RadioText received' if row['pi'] else 'No RDS decoded')
             if not active and row['updated']:detail='Last decoded · '+detail
             box=(offset+24,y,offset+988,y+92)
-            self.decoder_button(cache,box,title,('station',row['hz']),detail,active=active,font_size=22,uppercase=False,prefix=f"{self.first+i+1:02d}.  ")
+            self.decoder_button(cache,box,title,('station',row['hz']),detail,active=active,uppercase=False,prefix=f"{self.first+i+1:02d}.  ")
             if active:
                 ui.draw_logical_rounded_rect(*box,self.RADIUS,(0,0,0,0),self.color('selected_border'),3)
         if self.max_first:

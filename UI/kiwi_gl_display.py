@@ -1289,7 +1289,7 @@ def draw_radio_tune_step(text_cache,box,step_hz,active=False):
     if box[3]-box[1] <= FREQUENCY_SMALL_BUTTON_H:
         return draw_selection_button(text_cache,box,format_small_tune_step(step_hz),active,size=15)
     value,unit=(f"{step_hz/1000:g}","kHz") if step_hz>=1000 else (str(step_hz),"Hz")
-    draw_styled_two_line_button(text_cache,box,value,unit,active=active,style=APP_UI_STYLE.smart_button,content_offset_y=-4)
+    draw_styled_two_line_button(text_cache,box,value,unit,active=active,style=APP_UI_STYLE.home_smart_button,content_offset_y=-4)
     draw_selection_indicator(box,active)
 
 
@@ -2530,7 +2530,7 @@ def dual_vfo_receiver_picker_action_at(x, y, station_count, page):
     return None, None
 SETTINGS_MENU_ITEMS = (
     ("network", "Wi-Fi / ETHERNET"),
-    ("microphone", "MIC"),
+    ("microphone", "MICROPHONE"),
     ("radio_info", "RADIO / USER"),
     ("usb_radios", "USB-RADIOS"),
     ("stats", "CPU LOAD"),
@@ -2563,6 +2563,7 @@ DIGITAL_MENU_ITEMS = SPECTRUM_MENU_ITEMS + HF_DECODER_ITEMS + VHF_UHF_DECODER_IT
 
 
 SETTINGS_MENU_SUBTITLES = {
+    "microphone": "MICROPHONE JACK",
     "radio_info": "IDENTITY, SITE & GPS",
     "usb_radios": "RADIOS & DECODERS",
     "network": "NETWORK",
@@ -9036,7 +9037,7 @@ def themed_overlay_color(name, original):
     return (*themed_instrument_color(name, original)[:3], original[3])
 
 
-def button_label_for_box(text_cache, label, box, style=None, *, size=None):
+def button_label_for_box(text_cache, label, box, style=None, *, size=None, bold=True):
     """Keep button text inside its touch target without changing its size."""
     style = style or APP_UI_STYLE.button
     label = str(label).upper()
@@ -9045,7 +9046,7 @@ def button_label_for_box(text_cache, label, box, style=None, *, size=None):
     return fit_station_text(
         text_cache, label, box[2] - box[0] - 8,
         style.label_size if size is None else size,
-        bold=True, family=style.font_family,
+        bold=bold, family=style.font_family,
     )
 
 
@@ -9081,8 +9082,8 @@ def draw_styled_two_line_button(text_cache, box, title, subtitle, *, active=Fals
         caption = str(caption).upper()
         if not fit_full:
             draw_text(text_cache, center_x, center_y,
-                      button_label_for_box(text_cache, caption, box, style, size=size),
-                      color, size, True, False, "cm", family=style.font_family)
+                      button_label_for_box(text_cache, caption, box, style, size=size, bold=bold),
+                      color, size, bold, False, "cm", family=style.font_family)
             return
         texture = getattr(text_cache, "texture", None)
         width = texture(caption, size, color, bold=bold, family=style.font_family)[1] if callable(texture) else 0
@@ -9099,7 +9100,7 @@ def draw_styled_two_line_button(text_cache, box, title, subtitle, *, active=Fals
         draw_line(title, center_y - (18 if footnote else 12), text_color, style.title_size)
         draw_line(subtitle, center_y + (2 if footnote else 12),
                   tuple(muted_text_color(text_color,visual.fill)) if pressed or not enabled else (style.palette.focus if active and style.variant == "smart" else style.subtitle_color), style.subtitle_size,
-                  fit_full=fit_full_subtitle)
+                  fit_full=fit_full_subtitle, bold=style.subtitle_bold)
         if footnote:
             draw_line(footnote, center_y + 20,
                       text_color if pressed else style.subtitle_color,
@@ -9121,30 +9122,66 @@ def navigation_label_size(text_cache, text, width, preferred):
     return 8
 
 
-def draw_navigation_button(text_cache, box, title, subtitle):
+
+def button_title_lines(text_cache, text, width, size, family):
+    """Wrap an action into at most two lines without shrinking theme text."""
+    text = str(text) if text == "Wi-Fi / ETHERNET" else str(text).upper()
+    texture = getattr(text_cache, "texture", None)
+    if not callable(texture):
+        return [text]
+
+    def measured(caption):
+        return texture(caption, size, (255, 255, 255), bold=True, family=family)[1]
+
+    if measured(text) <= width:
+        return [text]
+    candidates = [i for i in range(1, len(text))
+                  if measured(text[:i].rstrip()) <= width
+                  and measured(text[i:].lstrip()) <= width]
+    if candidates:
+        # Prefer word boundaries, then a balanced split for long single words.
+        split = min(candidates, key=lambda i: (
+            not (text[i-1].isspace() or text[i].isspace() or text[i-1] in "-/"),
+            abs(measured(text[:i].rstrip()) - measured(text[i:].lstrip())),
+        ))
+        return [text[:split].rstrip(), text[split:].lstrip()]
+    split = max((i for i in range(1, len(text)) if measured(text[:i]) <= width), default=1)
+    return [text[:split].rstrip(), fit_station_text(
+        text_cache, text[split:].lstrip(), width, size, bold=True, family=family)]
+
+
+def draw_navigation_button(text_cache, box, title, subtitle, *, home=True):
     """Larger Home/Settings text, leaving the top corner free for its lamp."""
-    style = APP_UI_STYLE.button
+    style = APP_UI_STYLE.home_button if home else APP_UI_STYLE.button
     pressed = ui_button_pressed(box)
     visual = draw_styled_button_frame(box, active=False, pressed=pressed, style=style)
     x0, y0, x1, y1 = box
     cx = round((x0 + x1) / 2)
-    # Preserve top/bottom padding; the shorter Home tile tightens only the text gap.
-    taller_tile = y1 - y0 > LCD_NAV_TILE_H
-    title_y = y0 + (31 if taller_tile else 28)
-    subtitle_y = y1 - 16 if taller_tile else y0 + 51
-    for text, preferred, cy, color in (
-        (title, 14, title_y, visual.text),
-        (subtitle, 13 if taller_tile else 12, subtitle_y, tuple(muted_text_color(visual.text,visual.fill)) if pressed else style.subtitle_color),
-    ):
-        size = navigation_label_size(text_cache, text, x1 - x0 - 6, preferred)
-        draw_text(text_cache, cx, round(cy), str(text) if text == "Wi-Fi / ETHERNET" else str(text).upper(), color,
-                  size, True, False, "cm", family=style.font_family)
+    title_lines = button_title_lines(text_cache, title, x1 - x0 - 8,
+                                     style.title_size, style.font_family)
+    if subtitle:
+        title_positions = [y0 + 28] if len(title_lines) == 1 else [y0 + 14, y0 + 34]
+    else:
+        center_y = (y0 + y1) / 2
+        title_positions = [center_y] if len(title_lines) == 1 else [center_y - 11, center_y + 11]
+    for caption, cy in zip(title_lines, title_positions):
+        draw_text(text_cache, cx, cy, caption, visual.text, style.title_size,
+                  True, False, "cm", family=style.font_family)
+    if not subtitle:
+        return visual
+    subtitle_color = tuple(muted_text_color(visual.text, visual.fill)) if pressed else style.subtitle_color
+    caption = subtitle if subtitle == "Wi-Fi / ETHERNET" else str(subtitle).upper()
+    caption = fit_station_text(text_cache, caption, x1 - x0 - 8,
+                               style.subtitle_size, False, False, style.font_family)
+    draw_text(text_cache, cx, y1 - 11 if len(title_lines) > 1 else y0 + 51,
+              caption, subtitle_color, style.subtitle_size, False, False, "cm",
+              family=style.font_family)
     return visual
 
 
 def draw_button(text_cache, x, y, w, h, label, active=False):
     box = (x, y, x + w, y + h)
-    draw_styled_text_button(text_cache, box, label, size=14, active=active)
+    draw_styled_text_button(text_cache, box, label, active=active)
 
 
 def fade_color(color, alpha):
@@ -9396,12 +9433,12 @@ def draw_waterfall_text_button(text_cache, box, label, *, enabled=True, active=F
     if not enabled:
         draw_styled_two_line_button(
             text_cache, box, label, "", enabled=False,
-            style=replace(APP_UI_STYLE.button, title_size=18),
+            style=replace(APP_UI_STYLE.home_button, title_size=18),
             fill_alpha=waterfall_button_fill_alpha(False, False),
         )
         return
     draw_styled_text_button(
-        text_cache, box, label, style=replace(APP_UI_STYLE.button, label_size=18), active=active,
+        text_cache, box, label, style=replace(APP_UI_STYLE.home_button, label_size=18), active=active,
         fill_alpha=waterfall_button_fill_alpha(active, ui_button_pressed(box)),
     )
 
@@ -9416,7 +9453,7 @@ def draw_carrier_waterfall_button(text_cache, alpha=1.0, *, enabled=True, candid
     frequency = f"~{candidate_khz:.1f}" if approximate else f"{candidate_khz:.3f}"
     draw_styled_two_line_button(
         text_cache, box, "TUNE", frequency, fit_full_subtitle=True,
-        style=replace(APP_UI_STYLE.button, title_size=18, subtitle_size=13),
+        style=replace(APP_UI_STYLE.home_button, title_size=18, subtitle_size=14),
         fill_alpha=waterfall_button_fill_alpha(False, ui_button_pressed(box)),
     )
 
@@ -10103,7 +10140,7 @@ def draw_radio_option(text_cache, box, label, active):
     draw_styled_text_button(text_cache, box, label, active=active)
 
 
-BACK_BUTTON_FONT_SIZE = 13
+BACK_BUTTON_FONT_SIZE = 18
 
 
 def draw_shared_back_button(text_cache, box, size=BACK_BUTTON_FONT_SIZE):
@@ -10136,11 +10173,11 @@ def draw_radio_mode_indicator(text_cache, box, caption, active, *, lamp=True, si
         draw_logical_rect(left, center_y - led_height / 2, left + led_width, center_y + led_height / 2, color)
 
 
-def draw_radio_family_option(text_cache, box, family, modes, active_mode):
+def draw_radio_family_option(text_cache, box, family, modes, active_mode, *, home=False):
     """Keep mode labels aligned, with a lamp and only useful variant detail."""
     active = active_mode in modes
     detail = KIWI_MODE_LABELS.get(active_mode, active_mode) if active else ""
-    style = APP_UI_STYLE.smart_button
+    style = APP_UI_STYLE.home_smart_button if home else APP_UI_STYLE.smart_button
     title = family
     if LCD_800_MODE:
         detail = str(active_mode).upper() if active else ""
@@ -10149,7 +10186,8 @@ def draw_radio_family_option(text_cache, box, family, modes, active_mode):
         if family == "SYNC AM":
             title = "SYNC"
             detail = {"SAM": "AM", "SAU": "USB", "SAL": "LSB", "SAS": "STEREO", "QAM": "QAM"}.get(str(active_mode).upper(), "AM") if active else "AM"
-        style = replace(style, title_size=navigation_label_size(text_cache, title, box[2]-box[0]-8, style.title_size))
+        if home:
+            style = replace(style, title_size=navigation_label_size(text_cache, title, box[2]-box[0]-8, style.title_size))
         draw_styled_two_line_button(text_cache, box, title, "", active=active, style=style,
                                    content_offset_y=LCD_RADIO_MODE_CONTENT_OFFSET_Y)
         draw_radio_mode_indicator(text_cache, box, detail, active, lamp=family not in ("SYNC AM", "FM"))
@@ -12333,8 +12371,7 @@ def lcd_audio_drawer_close_box():
 
 def draw_lcd_audio_annunciator(text_cache, box, title, detail, active, *, binary=False, indicator_only=False):
     """Audio state lives in the green annunciator, not a latched button fill."""
-    style = replace(APP_UI_STYLE.smart_button,
-                    title_size=navigation_label_size(text_cache,title,box[2]-box[0]-8,APP_UI_STYLE.button.title_size))
+    style = APP_UI_STYLE.smart_button
     draw_styled_two_line_button(text_cache, box, title, "", active=active and not indicator_only, style=style,
                                content_offset_y=LCD_RADIO_MODE_CONTENT_OFFSET_Y - 5)
     if active or not indicator_only:
@@ -12549,8 +12586,8 @@ def draw_audio_panel(text_cache, volume, controls, low_cut, high_cut, output_ava
         visual = draw_styled_button_frame(box, active=active, pressed=pressed)
         title_y = by0 + (20 if LCD_800_MODE else 17)
         detail_y = by0 + (48 if LCD_800_MODE else 39)
-        draw_text(text_cache, bx0 + 14, title_y, title, visual.text, 16 if LCD_800_MODE else 14, True, True, "lm", family=APP_UI_STYLE.button.font_family)
-        draw_text(text_cache, bx0 + 14, detail_y, detail, visual.text if active or pressed else APP_UI_STYLE.palette.secondary_text, 14 if LCD_800_MODE else 13, False, True, "lm", family=APP_UI_STYLE.button.font_family)
+        draw_text(text_cache, bx0 + 14, title_y, title, visual.text, APP_UI_STYLE.button.title_size, True, False, "lm", family=APP_UI_STYLE.button.font_family)
+        draw_text(text_cache, bx0 + 14, detail_y, detail, visual.text if active or pressed else APP_UI_STYLE.palette.secondary_text, APP_UI_STYLE.button.subtitle_size, False, False, "lm", family=APP_UI_STYLE.button.font_family)
 
     def panel_slider(box, title, value, maximum):
         bx0, by0, bx1, by1 = box
@@ -12702,7 +12739,7 @@ def draw_tests_panel(text_cache, pattern_index, sweep, openwebrx_active=False):
         draw_settings_leaf_sidebar(text_cache, "APPS", "TOOLS & DIAGNOSTICS")
         for box, title, detail, active in (
             (TEST_SINE_BOX, "AUDIO TEST", "SINE WAVE", False),
-            (TEST_MIC_BOX, "MIC CHECK", "INPUT LEVEL", False),
+            (TEST_MIC_BOX, "MICROPHONE CHECK", "INPUT LEVEL", False),
             (TEST_DJ_BOX, "DJ TUNE", "LIVE DIAL", False),
             (TEST_RTL_BOX, "LOCAL SDR", "USB RX", False),
             (TEST_PATTERN_BOX, pattern_name, f"{len(offsets_khz)} TUNES", False),
@@ -12721,7 +12758,7 @@ def draw_tests_panel(text_cache, pattern_index, sweep, openwebrx_active=False):
     draw_section_divider(x0, y1, x1)
     draw_text(text_cache, 36, y0 + 22, "TESTS", (229, 243, 246), 18, True, True, "lm")
     draw_tests_button(text_cache, TEST_SINE_BOX, "AUDIO TEST", "SINE WAVE / OUTPUT LEVEL")
-    draw_tests_button(text_cache, TEST_MIC_BOX, "MIC CHECK", "MICROPHONE / INPUT LEVEL")
+    draw_tests_button(text_cache, TEST_MIC_BOX, "MICROPHONE CHECK", "MICROPHONE / INPUT LEVEL")
     draw_tests_button(text_cache, TEST_DJ_BOX, "DJ TUNE", "LIVE FINGER DIAL  /  100 Hz DETENTS")
     draw_tests_button(text_cache, TEST_RTL_BOX, "LOCAL SDR", "RTL-SDR + AIRSPY HF+  /  USB RECEIVERS")
     draw_tests_button(text_cache, TEST_PATTERN_BOX, pattern_name, f"{len(offsets_khz)} TUNES  /  RETURNS TO START")
@@ -13720,9 +13757,9 @@ def draw_wspr_identity_panel(text_cache, values, active_field, error="", mode="u
     draw_touch_keyboard(text_cache, "WSPR REPORTER ID", "", values.get(active_field, ""), mode,
                         submit="Save", error=error, rail_title="WSPR", rail_detail="REPORTER ID")
     reporter, grid, _, defaults, _, _ = wspr_identity_layout(mode)
-    draw_network_button(text_cache, reporter, "REPORTER: " + values.get("reporter", "SWL"), 22, active_field == "reporter")
-    draw_network_button(text_cache, grid, "GRID: " + values.get("grid", ""), 22, active_field == "grid")
-    draw_network_button(text_cache, defaults, "SWL DEFAULT", 22)
+    draw_network_button(text_cache, reporter, "REPORTER: " + values.get("reporter", "SWL"), APP_UI_STYLE.button.label_size, active_field == "reporter")
+    draw_network_button(text_cache, grid, "GRID: " + values.get("grid", ""), APP_UI_STYLE.button.label_size, active_field == "grid")
+    draw_network_button(text_cache, defaults, "SWL DEFAULT", APP_UI_STYLE.button.label_size)
 
 
 def draw_wspr_panel(text_cache, sessions, page, window_index, history, selected_band, smeter_dbm, identity_values):
@@ -13838,16 +13875,16 @@ def draw_wspr_settings_button(text_cache, box):
 
 
 def draw_wspr_log_expand_button(text_cache, box):
-    draw_styled_text_button(text_cache, box, "FULL", size=13)
+    draw_styled_text_button(text_cache, box, "FULL")
 
 
 def draw_wspr_waterfall_expand_button(text_cache, box):
     """A visible but non-obscuring overlay on the live mini waterfall."""
-    draw_styled_text_button(text_cache, box, "W/F FULL", size=12)
+    draw_styled_text_button(text_cache, box, "W/F FULL")
 
 
 def draw_wspr_distance_expand_button(text_cache, box):
-    draw_styled_text_button(text_cache, box, "GRAPH", size=13)
+    draw_styled_text_button(text_cache, box, "GRAPH")
 
 
 def draw_wspr_decode_placeholder(text_cache, box, tile, snapshot, receiver_grid=None, settings_box=None, expand_box=None,
@@ -14416,7 +14453,7 @@ def wspr_tile_settings_layout(receiver_picker_open=False, band_picker_open=False
 
 
 def draw_wspr_danger_button(text_cache, box, label, armed=False):
-    draw_styled_text_button(text_cache, box, label, size=16, danger=armed)
+    draw_styled_text_button(text_cache, box, label, danger=armed)
 
 
 def draw_wspr_tile_settings(text_cache, tile, monitor, receiver_rows, receiver_page, receiver_picker_open=False, band_picker_open=False, delete_armed=False):
@@ -16402,7 +16439,7 @@ def menu_icon_texture(text_cache, kind, label, width=132, height=112, muted=Fals
     if cached is not None:
         return cached
     surface = pygame.Surface((width, height), pygame.SRCALPHA)
-    style = APP_UI_STYLE.button
+    style = APP_UI_STYLE.home_button
     visual = style.resolve(pressed=pressed)
     rect = pygame.Rect(0, 0, width, height)
     pygame.draw.rect(surface, visual.fill, rect, border_radius=style.radius)
@@ -16410,12 +16447,12 @@ def menu_icon_texture(text_cache, kind, label, width=132, height=112, muted=Fals
                      border_radius=style.radius)
     subtitle = menu_subtitle(kind)
     for caption, center_y, color, size in (
-        (label, 28 if subtitle else height / 2, visual.text, 14),
-        (subtitle, 51, tuple(muted_text_color(visual.text,visual.fill)) if pressed else style.subtitle_color, 12),
+        (label, 28 if subtitle else height / 2, visual.text, style.title_size),
+        (subtitle, 51, tuple(muted_text_color(visual.text,visual.fill)) if pressed else style.subtitle_color, style.subtitle_size),
     ):
         if caption:
             size = navigation_label_size(text_cache, caption, width - 6, size)
-            font = text_cache.font(size, bold=True, family=style.font_family)
+            font = text_cache.font(size, bold=caption == label, family=style.font_family)
             rendered = font.render(str(caption).upper(), True, color[:3])
             surface.blit(rendered, rendered.get_rect(center=(width / 2, center_y)))
     return text_cache.surface_texture(key, surface)
@@ -16818,7 +16855,7 @@ def draw_band_navigation(text_cache, freq_khz, mode, band_counts=None, tuning_bo
     draw_text(text_cache, x0 + 18, y0 + 24, "BANDS", (226, 242, 244), 20, True, False, "lm", family="Liberation Sans")
     context, _kind = frequency_band_context(freq_khz, mode)
     draw_text(text_cache, x0 + 125, y0 + 24, context, (126, 187, 196), 15, True, False, "lm", family="Liberation Sans")
-    draw_styled_text_button(text_cache, boxes["close"], "CLOSE", size=12)
+    draw_styled_text_button(text_cache, boxes["close"], "CLOSE")
     counts = band_counts or {}
     for (label, target_khz, kind), box in boxes["cells"]:
         count = counts.get(label) if kind == "broadcast" else None
@@ -16826,7 +16863,7 @@ def draw_band_navigation(text_cache, freq_khz, mode, band_counts=None, tuning_bo
         enabled = tuning_bounds is None or tuning_bounds[0] <= target_khz <= tuning_bounds[1]
         draw_styled_two_line_button(text_cache, box, label, detail,
             active=label.replace(" H", "") in context, enabled=enabled,
-            style=replace(APP_UI_STYLE.smart_button, title_size=20, subtitle_size=13))
+            style=APP_UI_STYLE.smart_button)
 
 
 def draw_band_waterfall_button(text_cache, freq_khz, mode):
@@ -16834,7 +16871,7 @@ def draw_band_waterfall_button(text_cache, freq_khz, mode):
     label = context.split(" · ", 1)[0]
     box = band_waterfall_box()
     draw_styled_two_line_button(text_cache, box, "BAND", label,
-                               style=replace(APP_UI_STYLE.button, title_size=18, subtitle_size=13),
+                               style=replace(APP_UI_STYLE.home_button, title_size=18, subtitle_size=14),
                                fit_full_subtitle=True,
                                fill_alpha=waterfall_button_fill_alpha(False, ui_button_pressed(box)))
 
@@ -17521,7 +17558,7 @@ def lcd_nav_box(index, item_count=None, has_back=False):
     if has_back and item_count == len(SETTINGS_MENU_ITEMS):
         if index == item_count - 1:
             return lcd_drawer_back_box()
-        # Network and MIC get full-width entry points; retain the established
+        # Network and MICROPHONE get full-width entry points; retain the established
         # pairs below them, including REBOOT / SHUT DOWN.
         rows = 2 + math.ceil((item_count - 3) / 2)
         top = lcd_drawer_back_box()[1] - rows * (LCD_NAV_TILE_H + LCD_NAV_GAP)
@@ -18031,11 +18068,14 @@ def draw_lcd_navigation(text_cache, volume=None, smeter_dbm=None, muted=False, s
         subtitle = (menu_subtitle(kind) if home_items else
                     SETTINGS_MENU_SUBTITLES.get(kind, "") if settings_open else "")
         if subtitle:
-            draw_navigation_button(text_cache, nav_box, label, subtitle)
+            draw_navigation_button(text_cache, nav_box, label, subtitle, home=home_items)
         else:
             count = (decoder_counts or {}).get(kind, 0) if digital_open else 0
             button_label = f"{count} {label}" if count > 0 else label
-            draw_styled_text_button(text_cache, nav_box, button_label)
+            if home_items:
+                draw_styled_text_button(text_cache, nav_box, button_label, style=APP_UI_STYLE.home_button)
+            else:
+                draw_navigation_button(text_cache, nav_box, button_label, "", home=False)
         if home_items and kind in ("rx", "digital", "vosc"):
             led_active = {
                 "rx": receiver_playing,
@@ -18065,10 +18105,10 @@ def draw_home_mode_buttons(text_cache, buttons, mode, digital, usb_receiver=Fals
             if usb_receiver:
                 modes = dict(RTL_MODE_FAMILIES).get("NFM" if family == "FM" else family, modes)
             if home_mode_enabled(label,usb_receiver):
-                draw_radio_family_option(text_cache,box,family,modes,exact_mode)
+                draw_radio_family_option(text_cache,box,family,modes,exact_mode,home=True)
             else:
                 draw_styled_two_line_button(text_cache,box,"SYNC" if label=="SAM" else family,"",
-                                           enabled=False,style=APP_UI_STYLE.smart_button)
+                                           enabled=False,style=APP_UI_STYLE.home_smart_button)
         return
     active_mode = KIWI_MODE_FAMILY.get(exact_mode, exact_mode)
     for label, box in buttons:
@@ -18125,11 +18165,11 @@ def draw_lcd_mode_annunciators(text_cache, mode, digital, freq_khz, smeter_dbm=N
                            family_selector=HOME_MODE_SELECTOR_TRIAL)
 
 
-def draw_picker_button(text_cache, box, label, size=16, selected=False):
+def draw_picker_button(text_cache, box, label, size=None, selected=False):
     draw_styled_text_button(text_cache, box, label, size=size, active=selected)
 
 
-def draw_picker_two_line_button(text_cache, box, first_line, second_line, size=16, selected=False):
+def draw_picker_two_line_button(text_cache, box, first_line, second_line, size=None, selected=False):
     """Draw a picker command with a stable action name and changing value."""
     draw_styled_two_line_button(text_cache, box, first_line, second_line, active=selected)
 
@@ -18248,11 +18288,11 @@ def draw_network_actions(text_cache, network):
         draw_text(text_cache, x0 + 30, y0 + 180 + i * 36, line, color("secondary_text"), 21, False, False, "lm")
     boxes = network_action_boxes()
     draw_network_button(text_cache, boxes["primary"], "Forget network" if confirm else
-                        ("Disconnect" if network.get("active") else "Connect"), 26)
+                        ("Disconnect" if network.get("active") else "Connect"))
     if not confirm and network.get("saved_uuid"):
-        draw_network_button(text_cache, boxes["forget"], "Forget network…", 24)
-        draw_network_button(text_cache, boxes["password"], "Change password", 24)
-    draw_network_button(text_cache, boxes["cancel"], "Cancel", 24)
+        draw_network_button(text_cache, boxes["forget"], "Forget network…", APP_UI_STYLE.button.label_size)
+        draw_network_button(text_cache, boxes["password"], "Change password", APP_UI_STYLE.button.label_size)
+    draw_network_button(text_cache, boxes["cancel"], "Cancel", APP_UI_STYLE.button.label_size)
 
 
 def network_password_boxes():
@@ -18295,8 +18335,9 @@ def network_password_key_at(x, y, mode, caps=False):
     return None
 
 
-def draw_network_button(text_cache, box, label, size=22, active=False):
+def draw_network_button(text_cache, box, label, size=None, active=False):
     # Reuse the shared frame, but preserve keyboard case and explicit type size.
+    size = APP_UI_STYLE.button.label_size if size is None else size
     visual = draw_styled_button_frame(box, active=active)
     draw_text(text_cache, (box[0] + box[2]) / 2, (box[1] + box[3]) / 2,
               label, visual.text, size, True, False, "cm",
@@ -18403,7 +18444,7 @@ def draw_network_manager(text_cache, snapshot, busy, selected_ssid, page=0, coun
     draw_text(text_cache, x1 - 20, y0 + 225,
               "Scanning…" if scanning else f"{len(networks)} networks",
               color("secondary_text"), 18, False, False, "rm")
-    draw_network_button(text_cache, boxes["country"], "Country: " + (snapshot.get("country") or "Not set"), 20)
+    draw_network_button(text_cache, boxes["country"], "Country: " + (snapshot.get("country") or "Not set"), APP_UI_STYLE.button.label_size)
     if country_open:
         draw_logical_rect(x0 + 10, y0 + 66, x1 - 10, y1 - 70, color("section_surface"))
         draw_text(text_cache, x0 + 20, y0 + 100, "Select the country where this Pi is located", color("text"), 22, True, False, "lm")
@@ -18440,10 +18481,10 @@ def draw_network_manager(text_cache, snapshot, busy, selected_ssid, page=0, coun
     draw_text(text_cache, x0 + 20, y1 - 84,
               fit_station_text(text_cache, notice, x1 - x0 - 40, 18, False, False),
               color("secondary_text") if snapshot.get("ok") else color("waiting"), 18, False, False, "lm")
-    draw_network_button(text_cache, boxes["rescan"], "Cancel" if country_open else ("Scanning…" if scanning else "Scan again"), 22)
+    draw_network_button(text_cache, boxes["rescan"], "Cancel" if country_open else ("Scanning…" if scanning else "Scan again"), APP_UI_STYLE.button.label_size)
     if len(networks) > NETWORK_PAGE_SIZE:
-        draw_network_button(text_cache, boxes["previous"], "Previous", 20)
-        draw_network_button(text_cache, boxes["next"], "Next", 20)
+        draw_network_button(text_cache, boxes["previous"], "Previous", APP_UI_STYLE.button.label_size)
+        draw_network_button(text_cache, boxes["next"], "Next", APP_UI_STYLE.button.label_size)
         draw_text(text_cache, x0 + 230, y1 - 38,
                   f"{page + 1} / {(len(networks) + NETWORK_PAGE_SIZE - 1) // NETWORK_PAGE_SIZE}",
                   color("secondary_text"), 20, False, False, "lm")
@@ -18635,7 +18676,7 @@ def draw_optical_tuning_controls(text_cache, mode, sensitivity, effective_hz, fm
     for key, box in optical_tuning_control_boxes().items():
         if key == "receiver_rate":
             label = f"{'LOCAL' if trusted_local else 'PUBLIC'} RECEIVER  {command_rate}/s"
-            draw_styled_text_button(text_cache, box, label, size=14, active=trusted_local)
+            draw_styled_text_button(text_cache, box, label, active=trusted_local)
             continue
         if key in ("rate_public", "rate_local"):
             profile = key.removeprefix("rate_")
@@ -18645,7 +18686,7 @@ def draw_optical_tuning_controls(text_cache, mode, sensitivity, effective_hz, fm
                 active=(profile == "local") == trusted_local, roomy=True)
             continue
         active = (key == mode) if key in ("auto", "manual") else (key == sensitivity)
-        draw_styled_text_button(text_cache, box, key.upper(), size=14, active=active)
+        draw_styled_text_button(text_cache, box, key.upper(), active=active)
     draw_text(text_cache, 14, 196, f"{effective_hz:.3g} Hz / count", palette.secondary_text,
               14, True, False, "lm", family=APP_UI_STYLE.button.font_family)
     note = ("FM-DX: fixed RF step" if fmdx else
@@ -18964,7 +19005,7 @@ class ReceiverListTheme:
     openwebrx: tuple = (41, 121, 255, 255)
     lan: tuple = (0, 230, 118, 255)
     fmdx: tuple = (255, 109, 0, 255)
-    label_size: int = APP_UI_STYLE.button.label_size
+    label_size: int = 13  # Informational source badges are not action buttons.
     server_name_size: int = 18
     font_family: tuple = APP_UI_STYLE.button.font_family
 
@@ -19180,11 +19221,11 @@ def draw_receiver_action_button(text_cache, box, label, kind, selected=False,
 
 
 def draw_receiver_filter_button(text_cache, box, label, selected=False, theme=RECEIVER_LIST_THEME):
-    draw_selection_button(text_cache, box, label, selected, size=theme.label_size)
+    draw_selection_button(text_cache, box, label, selected)
 
 
 def draw_receiver_back_button(text_cache, box, theme=RECEIVER_LIST_THEME):
-    draw_shared_back_button(text_cache, box, size=theme.label_size)
+    draw_shared_back_button(text_cache, box)
 
 
 def draw_station_picker(
@@ -19221,8 +19262,8 @@ def draw_station_picker(
         draw_receiver_sidebar_header(text_cache, theme)
         draw_receiver_back_button(text_cache, PICKER_EXIT_BOX, theme)
     else:
-        draw_picker_button(text_cache, PICKER_SEARCH_BOX, "SEARCH", 23)
-        draw_picker_two_line_button(text_cache, PICKER_SORT_BOX, "SORT", sort_mode.upper(), 20)
+        draw_picker_button(text_cache, PICKER_SEARCH_BOX, "SEARCH")
+        draw_picker_two_line_button(text_cache, PICKER_SORT_BOX, "SORT", sort_mode.upper())
         draw_radio_close_button(text_cache, PICKER_EXIT_BOX)
 
     draw_directory_refresh_button(text_cache, directory_refreshing)
@@ -19709,7 +19750,7 @@ def whisper_caption_toggle_label(caption_mode):
 def draw_vosc_live_popup_frame(text_cache, box):
     """The common waterfall panel and Close control for VOSC live output."""
     draw_logical_rect(*box, themed_overlay_color("section_surface", (3, 8, 12, 190)))
-    draw_styled_text_button(text_cache, compact_header_close_box(box), "CLOSE", size=12)
+    draw_styled_text_button(text_cache, compact_header_close_box(box), "CLOSE")
 
 
 def draw_vosc_live_popup_error(text_cache, box, message):
@@ -20843,8 +20884,8 @@ def start_audio_player(args, channels=1):
             command = [
                 "aplay", "--quiet", "--device", ALSA_DIRECT_DEVICE,
                 "--format", "S16_LE", "--channels", str(channels),
-                "--rate", str(args.audio_rate), "--period-size", str(ALSA_DIRECT_PERIOD_FRAMES),
-                "--buffer-size", str(ALSA_DIRECT_BUFFER_FRAMES), "--file-type", "raw", "-",
+                "--rate", str(args.audio_rate), "--period-size", str(240 if getattr(args, "microphone_monitor", False) else ALSA_DIRECT_PERIOD_FRAMES),
+                "--buffer-size", str(960 if getattr(args, "microphone_monitor", False) else ALSA_DIRECT_BUFFER_FRAMES), "--file-type", "raw", "-",
             ]
         else:
             set_pipewire_listener_services(True)
@@ -20855,7 +20896,7 @@ def start_audio_player(args, channels=1):
             command = [
                 "pw-cat", "--playback", "--raw", "--rate", str(args.audio_rate),
                 "--channels", str(channels), "--format", "s16",
-                "--latency", PIPEWIRE_AUDIO_LATENCY, "-",
+                "--latency", "10ms" if getattr(args, "microphone_monitor", False) else PIPEWIRE_AUDIO_LATENCY, "-",
             ]
         player = subprocess.Popen(
             command,
@@ -25875,7 +25916,12 @@ def main():
     from cw_workspace import CWWorkspace
     cw_manager = CWManager(kiwi, args.user)
     from microphone_settings import MicrophoneSettingsWorkspace
-    microphone_workspace = MicrophoneSettingsWorkspace(sys.modules[__name__])
+    from microphone_control import MicrophoneController
+    from microphone_monitor import MicrophoneMonitor
+    microphone_monitor = MicrophoneMonitor(sys.modules[__name__], args, state,
+        available=lambda: not dual_audio_mixer.active_snapshot())
+    microphone_workspace = MicrophoneSettingsWorkspace(sys.modules[__name__],
+        MicrophoneController(monitor=microphone_monitor))
     from audio_test import AudioTestWorkspace
     audio_test_workspace = AudioTestWorkspace(sys.modules[__name__], args, state,
         available=lambda: not dual_audio_mixer.active_snapshot())
@@ -33486,6 +33532,8 @@ def main():
                 sstv_workspace.draw(text_cache, wspr_receiver_choices())
             if audio_test_workspace.open:
                 audio_test_workspace.draw(text_cache, audio_volume)
+            SETTINGS_MENU_SUBTITLES["microphone"] = (
+                "MICROPHONE JACK" if microphone_workspace.controller.snapshot().selected.startswith("CM5ES8316:") else "USB")
             if microphone_workspace.open:
                 microphone_workspace.draw(text_cache)
             if station_workspace.open:

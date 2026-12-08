@@ -18,6 +18,7 @@ import time
 from urllib.parse import unquote, urlsplit, parse_qs
 from station_web import station_get, station_post
 from dongle_web import dongle_get, dongle_post
+from web_button_typography import inject_button_typography
 from dongle_notice import inject_notice, notice_post
 from station_profile import distance_m
 from adsb_ground import GroundMap
@@ -532,7 +533,8 @@ class ADSBHandler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
 
     def send(self, data, mime='application/json', status=200, encoding=None):
-        if mime.startswith('text/html') and not encoding:data=inject_notice(data)
+        if mime.startswith('text/html') and not encoding:
+            data = inject_button_typography(inject_notice(data), self.path)
         self.send_response(status)
         self.send_header('Content-Type', mime)
         self.send_header('Content-Length', str(len(data)))

@@ -1,8 +1,8 @@
 """Explicit, capture-only CM5 microphone checks with asynchronous ALSA controls.
 
-Only the named ES8316 card is used. Opening a settings page never opens capture;
-PCM stays in memory and is neither recorded, monitored through speakers, nor
-sent to a transmitter. All subprocess I/O belongs to one background worker.
+The selected ES8316 or USB capture device is used explicitly. Opening a settings page never opens capture;
+PCM stays in memory and is never recorded or transmitted. Optional monitoring
+uses the application audio handoff only during an explicit check. All subprocess I/O belongs to one background worker.
 """
 from array import array
 from dataclasses import dataclass, replace
@@ -28,7 +28,27 @@ STALE_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
+class MicDevice:
+    key: str
+    card: str
+    device: int
+    label: str
+    usb: bool = False
+
+
+@dataclass(frozen=True)
 class MicSnapshot:
+    monitor_enabled: bool = False
+    monitoring: bool = False
+    devices: tuple = ()
+    selected: str = "CM5ES8316:0"
+    device_label: str = "CM5 MICROPHONE JACK"
+    gain_max: int = 10
+    gain_supported: bool = True
+    gain_label: str = "0 dB"
+    usb: bool = False
+    agc_supported: bool = False
+    agc: bool = False
     available: bool = False
     status: str = "idle"
     message: str = "Check microphone availability"
@@ -59,21 +79,28 @@ def pcm_levels(data):
 
 
 def _mixer_value(output):
-    match = re.search(r"^\s*: values=(\w+)", output, re.MULTILINE)
+    match = re.search(r"^\s*: values=(-?\w+)", output, re.MULTILINE)
     if match is None:
         raise ValueError("Microphone mixer returned no value")
     return match.group(1)
 
 
 class MicrophoneController:
-    def __init__(self, *, preferences_path=None, run=None, popen=None, clock=None):
+    def __init__(self, *, preferences_path=None, run=None, popen=None, clock=None, monitor=None):
         config = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")))
         self.preferences_path = Path(preferences_path) if preferences_path else config / "ituner-sdr" / "microphone.json"
+        self._monitor = monitor
         self._run = run or subprocess.run
         self._popen = popen or subprocess.Popen
         self._clock = clock or time.monotonic
         self._lock = threading.Lock()
         self._state = MicSnapshot()
+        self._device = MicDevice("CM5ES8316:0", CARD, 0, "CM5 MICROPHONE JACK")
+        self._gain_control = None
+        self._capture_switch = None
+        self._agc_control = None
+        self._gain_min = 0
+        self._profiles = {}
         self._saved = False
         self._load_preferences()
         self._commands = queue.Queue()
@@ -92,10 +119,16 @@ class MicrophoneController:
     def _load_preferences(self):
         try:
             data = json.loads(self.preferences_path.read_text())
+            if not isinstance(data, dict):
+                return
+            if data.get("version") == 2:
+                self._profiles = data.get("profiles", {}) if isinstance(data.get("profiles"), dict) else {}
+                self._state = replace(self._state, selected=data.get("selected", "CM5ES8316:0"))
+                return
             index, boost = data["gain_index"], data["boost"]
             if type(index) is not int or not 0 <= index < len(GAIN_DB) or type(boost) is not bool:
                 return
-            self._state = replace(self._state, gain_index=index, gain_db=GAIN_DB[index], boost=boost)
+            self._state = replace(self._state, gain_index=index, gain_db=GAIN_DB[index], gain_label=f"{GAIN_DB[index]:g} dB", boost=boost)
             self._saved = True
         except (OSError, ValueError, TypeError, KeyError):
             pass
@@ -134,9 +167,19 @@ class MicrophoneController:
     stop = stop_test
 
     def set_gain(self, index):
-        if type(index) is not int or not 0 <= index < len(GAIN_DB):
+        if type(index) is not int or not 0 <= index <= self.snapshot().gain_max:
             raise ValueError("Invalid microphone gain step")
         self._queue("gain", index)
+
+    def select_device(self, key):
+        self._wanted.clear()
+        self._queue("select", key)
+
+    def set_monitor(self, enabled):
+        self._queue("monitor", bool(enabled))
+
+    def set_agc(self, enabled):
+        self._queue("agc", bool(enabled))
 
     def set_boost(self, enabled):
         if type(enabled) is not bool:
@@ -157,33 +200,86 @@ class MicrophoneController:
         return result.stdout
 
     def _get(self, name):
-        return _mixer_value(self._command(["amixer", "-c", CARD, "cget", "name=" + name]))
+        return _mixer_value(self._command(["amixer", "-c", self._device.card, "cget", "name=" + name]))
 
     def _set(self, name, value):
-        self._command(["amixer", "-q", "-c", CARD, "cset", "name=" + name, str(value)])
+        self._command(["amixer", "-q", "-c", self._device.card, "cset", "name=" + name, str(value)])
 
     def _refresh(self):
         cards = self._command(["arecord", "-l"])
-        if not re.search(r"card\s+\d+:\s*CM5ES8316\s*\[", cards):
-            self._update(available=False, status="unavailable", message="CM5 microphone input not found", settings_busy=False)
+        devices = []
+        for number, card, label, device in re.findall(r"card\s+(\d+):\s*(\S+)\s*\[([^]]+)\], device\s+(\d+):", cards):
+            if card == CARD:
+                devices.append(MicDevice(f"{card}:{device}", card, int(device), "CM5 MICROPHONE JACK"))
+            else:
+                try:
+                    self._command(["cat", f"/proc/asound/card{number}/usbid"])
+                except RuntimeError:
+                    continue
+                devices.append(MicDevice(f"{card}:{device}", card, int(device), label.strip(), True))
+        self._update(devices=tuple(devices))
+        selected = next((d for d in devices if d.key == self.snapshot().selected), None)
+        if selected is None:
+            self._update(available=False, status="unavailable", message="Selected microphone disconnected. Select an input or refresh.", settings_busy=False)
             return False
+        self._device = selected
+        self._update(device_label=selected.label, usb=selected.usb)
+        if selected.usb:
+            return self._refresh_usb()
+        self._update(gain_max=len(GAIN_DB)-1, gain_supported=True, agc_supported=False)
         index = int(self._get("ADC PGA Gain Volume"))
         boost = self._get("Mic Boost Switch")
         if not 0 <= index < len(GAIN_DB) or boost not in ("on", "off"):
             raise ValueError("Unsupported microphone mixer settings")
         values = {"available": True, "settings_busy": False}
         if not self._saved:
-            values.update(gain_index=index, gain_db=GAIN_DB[index], boost=boost == "on")
+            values.update(gain_index=index, gain_db=GAIN_DB[index], gain_label=f"{GAIN_DB[index]:g} dB", boost=boost == "on")
         if not self.snapshot().testing:
             values.update(status="idle", message="Ready to check microphone")
         self._update(**values)
+        self._restore_profile()
         return True
+
+    def _refresh_usb(self):
+        controls = self._command(["amixer", "-c", self._device.card, "controls"])
+        names = re.findall(r"name='([^']+)'", controls)
+        self._gain_control = next((n for n in names if n.endswith("Capture Volume")), None)
+        self._capture_switch = next((n for n in names if n.endswith("Capture Switch")), None)
+        self._agc_control = "Auto Gain Control" if "Auto Gain Control" in names else None
+        maximum, index = 0, 0
+        if self._gain_control:
+            info = self._command(["amixer", "-c", self._device.card, "cget", "name="+self._gain_control])
+            bounds = re.search(r"min=(-?\d+),max=(-?\d+)", info)
+            if not bounds:
+                raise ValueError("USB capture gain range unavailable")
+            low, high = map(int, bounds.groups())
+            self._gain_min = low
+            maximum, index = high-low, int(_mixer_value(info))-low
+        agc = self._get(self._agc_control) == "on" if self._agc_control else False
+        self._update(available=True, settings_busy=False, gain_supported=maximum>0,
+                     gain_max=maximum, gain_index=index, gain_label=f"{round(100*index/maximum) if maximum else 0}%",
+                     boost=False, agc_supported=bool(self._agc_control), agc=agc,
+                     **({} if self.snapshot().testing else dict(status="idle", message="Ready to check USB microphone")))
+        self._restore_profile()
+        return True
+
+    def _restore_profile(self):
+        state = self.snapshot()
+        profile = self._profiles.get(state.selected, {})
+        if not isinstance(profile, dict):
+            return
+        index = profile.get("gain_index")
+        if type(index) is int and 0 <= index <= state.gain_max:
+            self._update(gain_index=index, gain_label=(f"{round(100*index/state.gain_max)}%" if state.usb and state.gain_max else f"{GAIN_DB[index]:g} dB" if not state.usb else "Fixed"),
+                         boost=profile.get("boost") is True, agc=profile.get("agc") is True)
 
     def _persist(self):
         state = self.snapshot()
+        self._profiles[state.selected] = {"gain_index":state.gain_index, "boost":state.boost, "agc":state.agc}
         self.preferences_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.preferences_path.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"version": 1, "gain_index": state.gain_index, "boost": state.boost}) + "\n")
+        temporary.write_text(json.dumps({"version":2, "selected":state.selected, "profiles":self._profiles,
+                                        "gain_index":state.gain_index, "boost":state.boost}) + "\n")
         os.replace(temporary, self.preferences_path)
         self._saved = True
 
@@ -192,6 +288,18 @@ class MicrophoneController:
         try:
             if not self.snapshot().available and not self._refresh():
                 return
+            if self._device.usb:
+                name = self._gain_control if command == "gain" else self._agc_control if command == "agc" else None
+                if not name:
+                    return
+                raw = value + self._gain_min if command == "gain" else ("on" if value else "off")
+                self._set(name, raw)
+                if self._get(name) != str(raw):
+                    raise RuntimeError("USB microphone setting was not accepted")
+                self._profiles.pop(self.snapshot().selected, None)
+                self._refresh_usb()
+                self._persist()
+                return
             name = "ADC PGA Gain Volume" if command == "gain" else "Mic Boost Switch"
             self._set(name, value if command == "gain" else ("on" if value else "off"))
             actual = self._get(name)
@@ -199,7 +307,7 @@ class MicrophoneController:
             if actual != expected:
                 raise RuntimeError("Microphone setting was not accepted")
             if command == "gain":
-                self._update(gain_index=value, gain_db=GAIN_DB[value])
+                self._update(gain_index=value, gain_db=GAIN_DB[value], gain_label=f"{GAIN_DB[value]:g} dB")
             else:
                 self._update(boost=value)
             self._persist()
@@ -220,9 +328,16 @@ class MicrophoneController:
         try:
             if not self._wanted.is_set() or self._closed.is_set():
                 return
+            if state.monitor_enabled:
+                if self._monitor is None:
+                    raise RuntimeError("Microphone monitoring is unavailable")
+                self._monitor.start(lambda: self._wanted.is_set() and not self._closed.is_set())
+                if not self._wanted.is_set() or self._closed.is_set():
+                    return
+                self._update(monitoring=True)
             self._process = self._popen(
-                ["arecord", "-q", "-D", "hw:CARD=CM5ES8316,DEV=0", "-t", "raw",
-                 "-f", "S16_LE", "-r", str(RATE), "-c", str(CHANNELS), "--buffer-time=100000"],
+                ["arecord", "-q", "-D", f"{'plughw' if self._device.usb else 'hw'}:CARD={self._device.card},DEV={self._device.device}", "-t", "raw",
+                 "-f", "S16_LE", "-r", str(RATE), "-c", str(CHANNELS), *(["--period-time=5000", "--buffer-time=20000"] if state.monitor_enabled else ["--buffer-time=100000"])],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                 bufsize=0)
             self._selector = selectors.DefaultSelector()
@@ -242,11 +357,19 @@ class MicrophoneController:
                     return
                 if self._poll(measure=False):
                     break
-            for name, value in (("Differential Mux", "lin1-rin1"),
+            if self._device.usb:
+                settings = [(self._capture_switch, "on")] if self._capture_switch else []
+                if self._gain_control:
+                    settings.append((self._gain_control, state.gain_index+self._gain_min))
+                if self._agc_control:
+                    settings.append((self._agc_control, "on" if state.agc else "off"))
+            else:
+                settings = (("Differential Mux", "lin1-rin1"),
                                 ("Digital Mic Mux", "dmic disable"),
                                 ("ADC Capture Volume", 192),
                                 ("ADC PGA Gain Volume", state.gain_index),
-                                ("Mic Boost Switch", "on" if state.boost else "off")):
+                                ("Mic Boost Switch", "on" if state.boost else "off"))
+            for name, value in settings:
                 if not self._wanted.is_set() or self._closed.is_set():
                     return
                 self._set(name, value)
@@ -263,6 +386,8 @@ class MicrophoneController:
             skipped = min(len(data), self._skip_bytes)
             self._skip_bytes -= skipped
             data = data[skipped:]
+        if self.snapshot().monitoring and data:
+            self._monitor.submit(data)
         self._partial.extend(data)
         # 50 ms windows prevent a single large pipe read hiding clipped peaks.
         block_size = RATE // 20 * CHANNELS * 2
@@ -302,24 +427,31 @@ class MicrophoneController:
         return received_pcm
 
     def _stop(self):
+        self._update(monitoring=False)
         process, self._process = self._process, None
         selector, self._selector = self._selector, None
         if selector is not None:
             selector.close()
-        if process is not None:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=0.5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=0.5)
-            for pipe in (process.stdout, process.stderr):
-                if pipe is not None:
-                    pipe.close()
-        self._partial.clear()
-        self._update(testing=False, peak_dbfs=METER_FLOOR, rms_dbfs=METER_FLOOR,
-                     clipping=False, has_signal=False)
+        try:
+            # Close playback before waiting for capture: a draining output must
+            # not underrun while arecord takes time to acknowledge termination.
+            if self._monitor is not None:
+                self._monitor.stop()
+        finally:
+            if process is not None:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=0.5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=0.5)
+                for pipe in (process.stdout, process.stderr):
+                    if pipe is not None:
+                        pipe.close()
+            self._partial.clear()
+            self._update(testing=False, peak_dbfs=METER_FLOOR, rms_dbfs=METER_FLOOR,
+                         clipping=False, has_signal=False)
 
     def _failure(self, error):
         self._wanted.clear()
@@ -344,7 +476,7 @@ class MicrophoneController:
                         self._stop()
                         self._update(status="idle", message="Microphone check stopped")
                     try:
-                        command, value = self._commands.get(timeout=0.01 if self._process else 0.05)
+                        command, value = self._commands.get(timeout=0.001 if self._process else 0.05)
                     except queue.Empty:
                         command = None
                     if command == "refresh":
@@ -354,7 +486,16 @@ class MicrophoneController:
                     elif command == "stop":
                         self._stop()
                         self._update(status="idle", message="Microphone check stopped")
-                    elif command in ("gain", "boost"):
+                    elif command == "monitor":
+                        if not self.snapshot().testing:
+                            self._update(monitor_enabled=value)
+                    elif command == "select":
+                        self._stop()
+                        self._saved = False
+                        self._update(selected=value, available=False)
+                        self._refresh()
+                        self._persist()
+                    elif command in ("gain", "boost", "agc"):
                         self._change_setting(command, value)
                     if self._process is not None:
                         self._poll()

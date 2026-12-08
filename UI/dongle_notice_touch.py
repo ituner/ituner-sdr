@@ -79,7 +79,7 @@ class USBNoticePopup(StationWorkspace):
             state=row.get('state','ready')
             status='Reconnect → '+row.get('new_serial','') if state=='reconnect' else dict(queued='Queued',working='Writing…',conflict='ID conflict · select to resolve',failed='Failed',ready='Available',busy='In use',unverified='Identity needs checking').get(state,state)
             self.ink(cache,208,y+26,row['serial']+' · USB '+row['port']+' · '+status,18,self.MUTED,width=640)
-            if row.get('can_assign') or row.get('can_choose'):self.decoder_button(cache,(860,y-8,1072,y+48),'Selected' if target else 'Select' if n['kind']=='select' else 'Assign ID',('select',row['id']),font_size=21,uppercase=False)
+            if row.get('can_assign') or row.get('can_choose'):self.decoder_button(cache,(860,y-8,1072,y+48),'Selected' if target else 'Select' if n['kind']=='select' else 'Assign ID',('select',row['id']),uppercase=False)
         if len(receivers)>4:
             self.button(cache,(208,548,368,604),'Previous',('page',-1))
             self.ink(cache,388,566,f'{self.page+1} / {math.ceil(len(receivers)/4)}',20,self.MUTED)
@@ -91,12 +91,12 @@ class USBNoticePopup(StationWorkspace):
             remaining=max(0,math.ceil((self.view.until or 0)-time.monotonic()))
             self.ink(cache,208,652,f'Later is selected automatically after {remaining} seconds.',18,self.MUTED,width=864)
             self.button(cache,(432,682,608,738),'Later',('dismiss',None))
-            self.decoder_button(cache,(628,682,1072,738),'Review receivers',('review',None),font_size=21,uppercase=False)
+            self.decoder_button(cache,(628,682,1072,738),'Review receivers',('review',None),uppercase=False)
         elif self.selected:
             hint=self.error or ('Use this receiver for '+n['title'].split(' · ',1)[-1]+'.' if n['kind']=='select' else 'Select a receiver, then Yes. Reconnect it afterward, then press Start again.')
             self.ink(cache,208,652,hint,18,self.GOLD if self.error else self.MUTED,width=864)
             self.button(cache,(432,682,608,738),'Cancel',('dismiss',None))
-            self.decoder_button(cache,(628,682,1072,738),'Please wait…' if self.submitting else 'Use receiver' if n['kind']=='select' else 'Yes, assign a new ID',('choose' if n['kind']=='select' else 'assign',None),enabled=not self.submitting,font_size=21,uppercase=False)
+            self.decoder_button(cache,(628,682,1072,738),'Please wait…' if self.submitting else 'Use receiver' if n['kind']=='select' else 'Yes, assign a new ID',('choose' if n['kind']=='select' else 'assign',None),enabled=not self.submitting,uppercase=False)
         else:
             remaining=max(0,math.ceil((self.view.until or 0)-time.monotonic()))
             pending=n.get('pending_reconnects',[])

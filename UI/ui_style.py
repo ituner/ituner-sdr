@@ -98,9 +98,10 @@ class ButtonStyle:
     width: int = 114
     height: int = 64
     gap: int = 8
-    label_size: int = 13
-    title_size: int = 14
-    subtitle_size: int = 12
+    label_size: int = 18
+    title_size: int = 18
+    subtitle_size: int = 14
+    subtitle_bold: bool = False
     font_family: tuple = ("Roboto", "Inter", "DejaVu Sans")
     variant: str = "standard"
 
@@ -142,6 +143,15 @@ class ButtonStyle:
 class AppUIStyle:
     palette: UIPalette = field(default_factory=UIPalette)
     button: ButtonStyle = field(init=False)
+
+    @property
+    def home_button(self):
+        """HOME shares the app typography and live theme tokens."""
+        return self.button
+
+    @property
+    def home_smart_button(self):
+        return replace(self.home_button, variant="smart")
 
     @property
     def smart_button(self):

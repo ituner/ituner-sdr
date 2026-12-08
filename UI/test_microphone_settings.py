@@ -122,7 +122,7 @@ class MicrophoneNavigationTests(unittest.TestCase):
 
     def test_system_and_apps_have_same_microphone_destination(self):
         ui = self.ui
-        self.assertIn(('microphone','MIC'),ui.SETTINGS_MENU_ITEMS)
+        self.assertIn(('microphone','MICROPHONE'),ui.SETTINGS_MENU_ITEMS)
         self.assertEqual(ui.navigation_parent(ui.SETTINGS_MENU_ITEMS,'microphone'),'settings')
         x0,y0,x1,y1=ui.TEST_MIC_BOX
         self.assertEqual(ui.tests_option_at((x0+x1)/2,(y0+y1)/2),'microphone')
@@ -144,3 +144,25 @@ class MicrophoneNavigationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class USBMicrophoneSettingsTests(MicrophoneSettingsTests):
+    def test_usb_uses_device_gain_range_and_agc(self):
+        from microphone_control import MicDevice
+        self.controller.snapshot.return_value = snapshot(usb=True, selected='Set:0',
+            devices=(MicDevice('CM5ES8316:0','CM5ES8316',0,'CM5 MIC JACK'),MicDevice('Set:0','Set',0,'C-Media USB Headphone Set',True)),
+            device_label='C-Media USB Headphone Set',gain_max=16,gain_index=12,gain_label='75%',
+            gain_supported=True,agc_supported=True,agc=False)
+        self.draw()
+        self.tap_action('gain')
+        self.controller.set_gain.assert_called_once_with(11)
+        self.tap_action('agc')
+        self.controller.set_agc.assert_called_once_with(True)
+        self.tap_action('device')
+        self.controller.select_device.assert_called_once_with('CM5ES8316:0')
+        self.assertNotIn('boost',[a[0] for _,a in self.workspace.actions])
+
+    def test_hear_myself_toggle_is_explicit(self):
+        self.draw()
+        self.tap_action('monitor')
+        self.controller.set_monitor.assert_called_once_with(True)
+        self.controller.start_test.assert_not_called()

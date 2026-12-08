@@ -30,7 +30,7 @@ class DecoderStyle:
         return getattr(APP_UI_STYLE.palette, role)
 
     def decoder_button(self, cache, box, title, action, subtitle='', active=False,
-                       enabled=True, font_size=20, uppercase=True, prefix=''):
+                       enabled=True, font_size=None, uppercase=True, prefix=''):
         ui = self.ui
         style = APP_UI_STYLE.button
         pressed = getattr(ui, 'ui_button_pressed', lambda box: False)(box) is True
@@ -40,7 +40,10 @@ class DecoderStyle:
         x0, y0, x1, y1 = box
         family = style.font_family
         title = str(title).upper() if uppercase else str(title)
-        if not subtitle and title.strip() in ('-', '−', '+'):
+        symbol = not subtitle and title.strip() in ('-', '−', '+')
+        if font_size is None:
+            font_size = 20 if symbol else style.title_size
+        if symbol:
             font_size = int(round(font_size * 1.5))
         prefix_width = cache.texture(prefix, font_size, self.MUTED, bold=True, family=family)[1] if prefix else 0
         title = ui.fit_station_text(cache, title, x1-x0-20-prefix_width, font_size, True, False, family)
@@ -54,7 +57,7 @@ class DecoderStyle:
             ui.draw_text(cache, (x0+x1)/2, title_y, title,
                          color, font_size, True, False, 'cm', family=family)
         if subtitle:
-            size = min(18, font_size)
+            size = style.subtitle_size
             sub = ui.fit_station_text(cache, str(subtitle), x1-x0-20, size, False, False, family)
             ui.draw_text(cache, (x0+x1)/2, (y0+y1)/2+15, sub,
                          self.MUTED if enabled else color, size, False, False, 'cm', family=family)

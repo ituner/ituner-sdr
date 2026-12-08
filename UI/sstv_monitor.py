@@ -1,6 +1,7 @@
 """Independent SSTV receiver sessions, durable gallery and LAN web access."""
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from web_button_typography import inject_button_typography
 from dongle_notice import inject_notice, notice_get, notice_post
 import json
 import os
@@ -707,7 +708,8 @@ class GalleryHandler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             self.send_error(404)
             return
-        if content_type.startswith('text/html'):data=inject_notice(data)
+        if content_type.startswith('text/html'):
+            data = inject_button_typography(inject_notice(data), self.path)
         self.send_response(200)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(data)))

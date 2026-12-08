@@ -46,9 +46,9 @@ class WSPRHistoryView(DecoderStyle):
         fit = getattr(self.ui, 'fit_station_text', None)
         if callable(fit):
             width = box[2]-box[0]-12
-            label = fit(cache, label, width, style.label_size, True, False, style.font_family)
+            label = fit(cache, label, width, style.title_size, True, False, style.font_family)
             if subtitle:
-                subtitle = fit(cache, subtitle, width, style.label_size, True, False, style.font_family)
+                subtitle = fit(cache, subtitle, width, style.subtitle_size, False, False, style.font_family)
         draw_button = getattr(self.ui, 'draw_styled_two_line_button', None)
         if callable(draw_button):
             draw_button(cache, box, label, subtitle, active=active)
@@ -60,12 +60,12 @@ class WSPRHistoryView(DecoderStyle):
             else:
                 self.ui.draw_logical_rect(*box, visual.fill)
             self.ui.draw_text(cache, (box[0]+box[2])/2, (box[1]+box[3])/2-(10 if subtitle else 0),
-                              label, visual.text, style.label_size, True, False,
+                              label, visual.text, style.title_size, True, False,
                               'cm', family=style.font_family)
             if subtitle:
                 self.ui.draw_text(cache, (box[0]+box[2])/2, (box[1]+box[3])/2+10,
-                                  subtitle, style.palette.secondary_text, style.label_size,
-                                  True, False, 'cm', family=style.font_family)
+                                  subtitle, style.palette.secondary_text, style.subtitle_size,
+                                  False, False, 'cm', family=style.font_family)
         self.actions.append((box,action))
 
     def query_key(self):

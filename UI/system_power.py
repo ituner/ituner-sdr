@@ -119,6 +119,6 @@ def draw(controller, ui, cache):
             caption = 'PLEASE WAIT'
         ui.draw_text(cache, (box[0] + box[2]) / 2,
                      (box[1] + box[3]) / 2, caption,
-                     visual.text if enabled else p.untested_text, 19, True, False, 'cm',
+                     visual.text if enabled else p.untested_text, ui.APP_UI_STYLE.button.label_size, True, False, 'cm',
                      family=ui.APP_UI_STYLE.button.font_family)
     ui.draw_styled_two_line_button(cache, b['back'], 'BACK', '', enabled=not controller.busy)

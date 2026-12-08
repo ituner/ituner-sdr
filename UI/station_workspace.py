@@ -21,7 +21,7 @@ class StationWorkspace(DecoderStyle):
         if width:text=self.ui.fit_station_text(cache,text,width,size,size>=20,False,'Liberation Sans')
         self.ui.draw_text(cache,x,y,text,color or self.TEXT,size,size>=20,False,anchor,family='Liberation Sans')
     def button(self,cache,box,label,action,active=False):
-        self.decoder_button(cache,box,label,action,active=active,font_size=21,
+        self.decoder_button(cache,box,label,action,active=active,
                             uppercase=action[0] not in ('edit','key'))
     def drag_begin(self,*args):pass
     def drag_move(self,*args):pass

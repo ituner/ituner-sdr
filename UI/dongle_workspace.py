@@ -102,7 +102,7 @@ class DongleWorkspace(StationWorkspace):
             last=max(0,(len(records)-1)//6);self.page=min(self.page,last)
             for i,r in enumerate(records[self.page*6:self.page*6+6]):
                 y=162+i*76;c=r.get('connection');active=bool(c)
-                self.decoder_button(cache,(24,y,536,y+68),radio_name(r),('select',r),'ID '+(r.get('serial') or 'unreadable'),font_size=21,uppercase=False)
+                self.decoder_button(cache,(24,y,536,y+68),radio_name(r),('select',r),'ID '+(r.get('serial') or 'unreadable'),uppercase=False)
                 color=self.CYAN if active else self.MUTED
                 if active:ui.draw_logical_line(552,y+34,738,y+34,(*color[:3],255),2)
                 else:
@@ -110,7 +110,7 @@ class DongleWorkspace(StationWorkspace):
                 ui.draw_logical_polyline([(730,y+27),(740,y+34),(730,y+41)],(*color[:3],255),2)
                 label=c['label'] if c else {'disconnected':'Disconnected','conflict':'ID conflict · select to fix','reconnect':'Reconnect to load new ID'}.get(r.get('state'),'Available')
                 detail=(c['detail']+' · '+c['status']) if c else 'Waiting: '+', '.join(r.get('waiting',[])) if r.get('waiting') else 'USB '+(r.get('usb_path') or 'unknown')
-                self.decoder_button(cache,(752,y,1256,y+68),label,('select_service',r),detail,font_size=21,uppercase=False)
+                self.decoder_button(cache,(752,y,1256,y+68),label,('select_service',r),detail,uppercase=False)
             if not records:self.ink(cache,32,235,'No USB radios connected. Plug in a receiver; this list updates automatically.',24,self.MUTED,width=1200)
             self.button(cache,(24,644,310,700),'Refresh',('scan',None))
             if last:

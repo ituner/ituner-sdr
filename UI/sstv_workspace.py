@@ -96,9 +96,9 @@ class SSTVWorkspace:
         fit = getattr(self.ui, 'fit_station_text', None)
         if callable(fit):
             width = box[2]-box[0]-12
-            title = fit(cache, title, width, style.label_size, True, False, style.font_family)
+            title = fit(cache, title, width, style.title_size, True, False, style.font_family)
             if subtitle:
-                subtitle = fit(cache, subtitle, width, style.label_size, True, False, style.font_family)
+                subtitle = fit(cache, subtitle, width, style.subtitle_size, False, False, style.font_family)
         draw_button = getattr(self.ui, 'draw_styled_two_line_button', None)
         if callable(draw_button):
             draw_button(cache, box, title, subtitle, active=active)
@@ -114,10 +114,10 @@ class SSTVWorkspace:
             x0, y0, x1, y1 = box
             family = style.font_family
             self.ui.draw_text(cache, (x0+x1)/2, (y0+y1)/2-(10 if subtitle else 0), title,
-                              visual.text, style.label_size, True, False, 'cm', family=family)
+                              visual.text, style.title_size, True, False, 'cm', family=family)
             if subtitle:
                 self.ui.draw_text(cache, (x0+x1)/2, (y0+y1)/2+10, subtitle,
-                                  style.palette.secondary_text, style.label_size, True, False, 'cm', family=family)
+                                  style.palette.secondary_text, style.subtitle_size, False, False, 'cm', family=family)
         self.actions.append((box, action))
 
     def image(self, key, box, *, fill=False, source_box=None):

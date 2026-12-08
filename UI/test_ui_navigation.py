@@ -494,7 +494,7 @@ class DrawerGeometryTests(unittest.TestCase):
              mock.patch.object(ui, "draw_text"), \
              mock.patch.object(ui, "draw_radio_close_button"), \
              mock.patch.object(ui, "draw_logical_circle") as circles, \
-             mock.patch.object(ui, "draw_styled_text_button") as buttons:
+             mock.patch.object(ui, "draw_navigation_button") as buttons:
             ui.draw_lcd_navigation(
                 None, digital_open=True, active_decoders=active,
                 decoder_counts=counts,
@@ -503,6 +503,8 @@ class DrawerGeometryTests(unittest.TestCase):
             [call.args[2] for call in buttons.call_args_list],
             ["SPECTRUM ANALYZER", "2 WSPR", "SSTV", "1 Hell RX", "QRSS", "1 CW MORSE", "ADS-B", "AIS", "APRS", "rtl_433", "Meteor-M", "CubeSat", "Radiosonde", "Ground Stn", "Satvisor"],
         )
+        self.assertTrue(all(call.kwargs.get("home") is False
+                            for call in buttons.call_args_list))
         dots = [call.args for call in circles.call_args_list]
         self.assertEqual(len(dots), 6)
         for kind in active:
@@ -671,7 +673,9 @@ class DrawerGeometryTests(unittest.TestCase):
         self.assertNotIn("theme", ui.SETTINGS_MENU_SUBTITLES)
         self.assertEqual(ui.navigation_back_surface("display"), "display")
         self.assertEqual((ui.APP_UI_STYLE.button.title_size,
-                          ui.APP_UI_STYLE.button.subtitle_size), (14, 12))
+                          ui.APP_UI_STYLE.button.subtitle_size), (18, 14))
+        self.assertEqual((ui.APP_UI_STYLE.home_button.title_size,
+                          ui.APP_UI_STYLE.home_button.subtitle_size), (18, 14))
 
         cache = mock.Mock()
         cache.texture.side_effect = lambda text, *_args, **_kwargs: (
@@ -686,9 +690,9 @@ class DrawerGeometryTests(unittest.TestCase):
                 cache, box, "THEME", "COLORS & LAYOUT", fit_full_subtitle=True,
             )
         self.assertEqual((drawn.call_args.args[3], drawn.call_args.args[5]),
-                         ("THEME", 14))
+                         ("THEME", 18))
         self.assertEqual((scaled.call_args.args[3], scaled.call_args.args[5]),
-                         ("COLORS & LAYOUT", 12))
+                         ("COLORS & LAYOUT", 14))
         self.assertLess(scaled.call_args.args[6], 1)
 
     def test_drawers_share_one_back_target(self):
