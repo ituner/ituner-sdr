@@ -153,13 +153,13 @@ class MicrophoneSettingsWorkspace(DecoderStyle):
         self.decoder_button(cache, (bx0, gain_y-300, bx1, gain_y-236), 'MICROPHONE',
                             ('device', next_device.key if next_device else selected),
                             subtitle=('USB' if getattr(snapshot, 'usb', False) else 'Microphone Jack'),
-                            enabled=len(devices)>1 or (bool(devices) and not snapshot.available), font_size=20)
+                            enabled=len(devices)>1 or (bool(devices) and not snapshot.available))
         self.decoder_button(cache, (bx0, gain_y-228, bx1, gain_y-164), 'REFRESH INPUTS', ('refresh',None),
-                            enabled=not snapshot.testing and not snapshot.settings_busy, font_size=18)
+                            enabled=not snapshot.testing and not snapshot.settings_busy)
         self.decoder_button(cache, (bx0, gain_y-156, bx1, gain_y-92), 'HEAR MYSELF', ('monitor',None),
                             subtitle='ON' if getattr(snapshot, 'monitor_enabled', False) else 'OFF',
                             active=getattr(snapshot, 'monitor_enabled', False),
-                            enabled=snapshot.available and not snapshot.testing and not snapshot.settings_busy, font_size=20)
+                            enabled=snapshot.available and not snapshot.testing and not snapshot.settings_busy)
         text(rail_x+128, gain_y-68, 'MICROPHONE GAIN', 18, self.MUTED, 'cm')
         text(rail_x+128, gain_y-32, getattr(snapshot, 'gain_label', f'{snapshot.gain_db:g} dB'), 28, anchor='cm')
         self.decoder_button(cache, (bx0,gain_y,bx0+114,gain_y+64), '−', ('gain',-1),
@@ -171,7 +171,7 @@ class MicrophoneSettingsWorkspace(DecoderStyle):
                             ('agc' if usb else 'boost',None),
                             subtitle=('ON' if snapshot.agc else 'OFF') if usb and getattr(snapshot, 'agc_supported', False) else ('NOT AVAILABLE' if usb else 'ON' if snapshot.boost else 'OFF'),
                             active=getattr(snapshot, 'agc', False) if usb else snapshot.boost,
-                            enabled=usable and (not usb or getattr(snapshot, 'agc_supported', False)), font_size=20)
+                            enabled=usable and (not usb or getattr(snapshot, 'agc_supported', False)))
         if snapshot.testing:
             label, action, enabled = 'STOP CHECK', 'stop', True
         elif not snapshot.available:
@@ -179,7 +179,7 @@ class MicrophoneSettingsWorkspace(DecoderStyle):
         else:
             label, action, enabled = 'START CHECK', 'start', usable
         self.decoder_button(cache, start, label, (action,None), active=snapshot.testing,
-                            enabled=enabled, font_size=20)
+                            enabled=enabled)
         self.draw_back(cache)
         self.draw_status(cache, snapshot.message or title,
                          'Settings saved on change' if not snapshot.settings_busy else 'Applying microphone settings',

@@ -183,20 +183,20 @@ class AudioTestWorkspace(DecoderStyle):
         for i, hz in enumerate(FREQUENCIES):
             x = 26 + i * 207
             self.decoder_button(cache, (x, 136, x + 195, 204), f'{hz} Hz', ('frequency', hz),
-                                active=self.frequency == hz, enabled=not running, font_size=22)
+                                active=self.frequency == hz, enabled=not running)
         text(26, 241, 'DIGITAL SIGNAL LEVEL (dBFS)', 22)
         for i, db in enumerate(LEVELS):
             x, y = 26 + (i % 4) * 310, 263 + (i // 4) * 86
             self.decoder_button(cache, (x, y, x + 296, y + 74), f'{db} dBFS', ('level', db),
                                 subtitle=f'{100 * 10 ** (db / 20):.1f}% peak amplitude',
-                                active=self.level == db, enabled=not running, font_size=22)
+                                active=self.level == db, enabled=not running)
         text(26, 456, 'AUTO STOP', 22)
         for i, seconds in enumerate(DURATIONS):
             x = 26 + i * 158
             self.decoder_button(cache, (x, 480, x + 145, 544), f'{seconds} sec', ('duration', seconds),
-                                active=self.duration == seconds, enabled=not running, font_size=22)
+                                active=self.duration == seconds, enabled=not running)
         self.decoder_button(cache, (690, 480, 1252, 558), 'STOP TONE' if running else 'PLAY TONE',
-                            ('stop' if running else 'start', None), active=running, font_size=27)
+                            ('stop' if running else 'start', None), active=running)
         volume = 'unknown' if output_volume is None else f'{round(output_volume * 100)}%'
         text(26, 588, f'Output volume: {volume} (unchanged)  |  48 kHz / 16-bit  |  EQ bypassed', 20)
         text(26, 623, 'Digital level is not speaker watts or volts. Codec / system volume still applies.', 19, self.MUTED)

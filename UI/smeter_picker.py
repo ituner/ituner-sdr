@@ -87,13 +87,13 @@ class SMeterPicker:
             cx = (box[0] + box[2]) / 2
             title, _, author = style.name.partition(" · ")
             label_box = (box[0] + 8, box[1], box[2] - 8, box[1] + 34)
-            title = ui.button_label_for_box(cache, title, label_box, size=20)
+            title = ui.button_label_for_box(cache, title, label_box, size=ui.APP_UI_STYLE.button.title_size)
             ui.draw_text(cache, cx, box[1] + 22, title,
                          palette.focus if identifier == selected else palette.text,
-                         20, True, False, "cm")
+                         ui.APP_UI_STYLE.button.title_size, True, False, "cm", family=ui.APP_UI_STYLE.button.font_family)
             if author:
                 ui.draw_text(cache, cx, box[1] + 44, author, palette.secondary_text,
-                             14, True, False, "cm")
+                             ui.APP_UI_STYLE.button.subtitle_size, False, False, "cm", family=ui.APP_UI_STYLE.button.font_family)
             height = min(112, (box[2] - box[0] - 24) * style.height / 236)
             meter_width = height * 236 / style.height
             y = box[1] + 58 + (112 - height) / 2

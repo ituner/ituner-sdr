@@ -49,7 +49,7 @@ def _chooser(ui, cache, editor, boxes):
     p = ui.APP_UI_STYLE.palette
     dx = _floating_panel(ui, editor)
     _text(ui, cache, 36+dx, 250, 'THEMES', 22)
-    ui.draw_styled_text_button(cache, boxes['close'], 'CLOSE', size=12)
+    ui.draw_styled_text_button(cache, boxes['close'], 'CLOSE')
     _text(ui, cache, 36+dx, 276, 'Choose a theme to customize on your full-size HOME screen.', 15, p.secondary_text)
     items = editor.themes[editor.page * CARDS_PER_PAGE:(editor.page + 1) * CARDS_PER_PAGE]
     for theme in items:

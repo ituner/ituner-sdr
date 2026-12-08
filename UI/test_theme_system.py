@@ -244,7 +244,8 @@ class ThemeSystemTests(unittest.TestCase):
         self.assertEqual(theme["colors"]["border"], [64, 64, 64, 255])
         self.library.activate(DEFAULT_THEME_ID)
         self.assertEqual(APP_UI_STYLE.button.resolve().border, (64,64,64,255))
-        self.assertEqual(APP_UI_STYLE.button.label_size, 13)
+        self.assertEqual(APP_UI_STYLE.button.label_size, 18)
+        self.assertEqual(APP_UI_STYLE.home_button.label_size, 18)
         self.assertEqual(APP_UI_STYLE.button.font_family,
                          ("Roboto", "Inter", "DejaVu Sans"))
         self.assertEqual(APP_UI_STYLE.button.radius, 0)
